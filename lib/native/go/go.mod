@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/dlclark/regexp2 v1.12.0
 	github.com/metacubex/mihomo v1.19.34
-	github.com/miekg/dns v1.1.73
+	github.com/miekg/dns v1.1.74
 	github.com/oschwald/maxminddb-golang v1.13.1
 	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0
