@@ -37,6 +37,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,13 +78,15 @@ class ConnectionViewModel(private val powerState: StateFlow<RuntimePowerState>) 
     private val _state = MutableStateFlow(ConnectionState())
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
-    val filteredConnections: StateFlow<List<ConnectionInfo>> = state
-        .map(::buildFilteredConnections)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = emptyList(),
-        )
+    val filteredConnections: StateFlow<List<ConnectionInfo>> = combine(
+        state,
+        ConnectionHistoryManager.closedConnections,
+        ::buildFilteredConnections,
+    ).stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList(),
+    )
 
     private var pollingJob: Job? = null
     private var _isPolling = false
@@ -133,7 +136,10 @@ class ConnectionViewModel(private val powerState: StateFlow<RuntimePowerState>) 
     suspend fun closeConnection(id: String): Boolean {
         return withContext(Dispatchers.IO) {
             runCatching {
-                ServiceClient.clash().closeConnection(id)
+                val connection = _state.value.snapshot?.connections?.firstOrNull { it.id == id }
+                val closed = ServiceClient.clash().closeConnection(id)
+                if (closed && connection != null) ConnectionHistoryManager.recordClosed(connection)
+                closed
             }.onFailure { error ->
                 Timber.w(error, "Failed to close connection: %s", id)
                 _state.update { it.copy(error = error.message) }
@@ -151,7 +157,7 @@ class ConnectionViewModel(private val powerState: StateFlow<RuntimePowerState>) 
         }
         withContext(Dispatchers.IO) {
             try {
-                val snapshot = ServiceClient.clash().queryConnections()
+                val snapshot = ConnectionHistoryManager.observe { ServiceClient.clash().queryConnections() }
                 _state.update {
                     it.copy(
                         snapshot = snapshot,
@@ -174,45 +180,43 @@ class ConnectionViewModel(private val powerState: StateFlow<RuntimePowerState>) 
         }
     }
 
-    private fun buildFilteredConnections(currentState: ConnectionState): List<ConnectionInfo> {
-        val connections = when (currentState.selectedTab) {
-            ConnectionTab.ACTIVE -> currentState.snapshot?.connections ?: emptyList()
-            ConnectionTab.CLOSED -> ConnectionHistoryManager.getClosedConnections()
-        }
-
-        val filtered = if (currentState.searchQuery.isEmpty()) {
-            connections
-        } else {
-            val query = currentState.searchQuery.lowercase()
-            connections.filter { conn ->
-                val host = connectionDisplayTarget(conn).lowercase()
-                val process = conn.metadata["process"]?.jsonPrimitive?.content?.lowercase() ?: ""
-                val chains = conn.chains.joinToString(" ").lowercase()
-                val rule = conn.rule.lowercase()
-
-                host.contains(query) ||
-                    process.contains(query) ||
-                    chains.contains(query) ||
-                    rule.contains(query)
-            }
-        }
-
-        val sorted = if (currentState.selectedTab == ConnectionTab.ACTIVE) {
-            when (currentState.sortBy) {
-                ConnectionSort.Time -> filtered.sortedByDescending { it.start }
-                ConnectionSort.Upload -> filtered.sortedByDescending { it.upload }
-                ConnectionSort.Download -> filtered.sortedByDescending { it.download }
-                ConnectionSort.Host -> filtered.sortedBy { connectionDisplayTarget(it) }
-            }
-        } else {
-            filtered
-        }
-        return sorted
-    }
-
     override fun onCleared() {
         super.onCleared()
         stopPolling()
+    }
+}
+
+internal fun buildFilteredConnections(
+    currentState: ConnectionState,
+    closedConnections: List<ConnectionInfo>,
+): List<ConnectionInfo> {
+    val connections = when (currentState.selectedTab) {
+        ConnectionTab.ACTIVE -> currentState.snapshot?.connections ?: emptyList()
+        ConnectionTab.CLOSED -> closedConnections
+    }
+
+    val filtered = if (currentState.searchQuery.isEmpty()) {
+        connections
+    } else {
+        val query = currentState.searchQuery.lowercase()
+        connections.filter { conn ->
+            val host = connectionDisplayTarget(conn).lowercase()
+            val process = conn.metadata["process"]?.jsonPrimitive?.content?.lowercase() ?: ""
+            val chains = conn.chains.joinToString(" ").lowercase()
+            val rule = conn.rule.lowercase()
+
+            host.contains(query) ||
+                process.contains(query) ||
+                chains.contains(query) ||
+                rule.contains(query)
+        }
+    }
+
+    return when (currentState.sortBy) {
+        ConnectionSort.Time -> filtered.sortedByDescending { it.start }
+        ConnectionSort.Upload -> filtered.sortedByDescending { it.upload }
+        ConnectionSort.Download -> filtered.sortedByDescending { it.download }
+        ConnectionSort.Host -> filtered.sortedBy { connectionDisplayTarget(it) }
     }
 }
 

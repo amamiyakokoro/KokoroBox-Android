@@ -23,45 +23,60 @@
 package com.amamiyakokoro.box.core.domain
 
 import com.amamiyakokoro.box.core.model.ConnectionInfo
+import com.amamiyakokoro.box.core.model.ConnectionSnapshot
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 object ConnectionHistoryManager {
-
     private const val MAX_SIZE = 100
 
-    private val _closedConnections = mutableListOf<ConnectionInfo>()
-    private var previousConnections: Map<String, ConnectionInfo> = emptyMap()
+    private val _closedConnections = MutableStateFlow<List<ConnectionInfo>>(emptyList())
+    val closedConnections = _closedConnections.asStateFlow()
+    private var previousConnections = mutableMapOf<String, ConnectionInfo>()
     private val lock = Any()
+    private var issued = 0L
+    private var applied = 0L
 
-    fun updateConnections(currentConnections: List<ConnectionInfo>) {
+    /** The screen and statistics collector can finish their snapshot queries out of order. */
+    suspend fun observe(query: suspend () -> ConnectionSnapshot): ConnectionSnapshot {
+        val sequence = synchronized(lock) { ++issued }
+        val snapshot = query()
         synchronized(lock) {
-            val currentMap = currentConnections.associateBy { it.id }
-            val currentIds = currentMap.keys
-
-            previousConnections.keys.minus(currentIds).forEach { closedId ->
-                previousConnections[closedId]?.let { conn ->
-
-                    _closedConnections.add(0, conn)
-                }
+            if (sequence > applied) {
+                applied = sequence
+                val current = snapshot.connections.associateByTo(mutableMapOf()) { it.id }
+                rememberClosed(previousConnections.values.filter { it.id !in current })
+                previousConnections = current
             }
+        }
+        return snapshot
+    }
 
-            while (_closedConnections.size > MAX_SIZE) {
-                _closedConnections.removeAt(_closedConnections.lastIndex)
-            }
+    fun recordClosed(connection: ConnectionInfo) = synchronized(lock) {
+        // Discard older in-flight snapshots that can still include this connection.
+        applied = ++issued
+        rememberClosed(listOf(previousConnections.remove(connection.id) ?: connection))
+    }
 
-            previousConnections = currentMap
+    fun endSession() = synchronized(lock) {
+        applied = ++issued
+        rememberClosed(previousConnections.values)
+        previousConnections.clear()
+    }
+
+    private fun rememberClosed(connections: Collection<ConnectionInfo>) {
+        if (connections.isEmpty()) return
+        val previous = _closedConnections.value
+        val knownIds = previous.mapTo(hashSetOf()) { it.id }
+        val newlyClosed = connections.filter { knownIds.add(it.id) }
+        if (newlyClosed.isNotEmpty()) {
+            _closedConnections.value = (newlyClosed.asReversed() + previous).take(MAX_SIZE)
         }
     }
 
-    fun getClosedConnections(): List<ConnectionInfo> {
-        synchronized(lock) {
-            return _closedConnections.toList()
-        }
-    }
-
-    fun clear() {
-        synchronized(lock) {
-            _closedConnections.clear()
-            previousConnections = emptyMap()
-        }
+    fun clear() = synchronized(lock) {
+        applied = ++issued
+        _closedConnections.value = emptyList()
+        previousConnections.clear()
     }
 }

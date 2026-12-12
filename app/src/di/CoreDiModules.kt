@@ -56,7 +56,6 @@ import com.amamiyakokoro.box.runtime.client.RuntimeStateMapper
 import com.amamiyakokoro.box.runtime.client.root.RootTunReloadScheduler
 import com.amamiyakokoro.box.service.ServicePowerController
 import com.amamiyakokoro.box.service.common.constants.Intents
-import com.amamiyakokoro.box.domain.model.TrafficData
 import com.amamiyakokoro.box.common.util.AppLanguageManager
 import com.tencent.mmkv.MMKV
 import kotlinx.coroutines.CoroutineScope
@@ -183,9 +182,6 @@ val appDataRuntimeModule = module {
             currentProfileId = { proxyFacade.currentProfile.value?.uuid?.toString() },
             trafficStatisticsStore = get(),
             appIdentityResolver = get(),
-            queryTrafficTotal = {
-                TrafficData.from(proxyFacade.queryTrafficTotal())
-            },
             queryConnections = {
                 proxyFacade.queryConnections()
             },

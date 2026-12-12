@@ -48,7 +48,6 @@ class AppTrafficStatisticsCollector(
     private val currentProfileId: () -> String?,
     private val trafficStatisticsStore: TrafficStatisticsStore,
     private val appIdentityResolver: AppIdentityResolver,
-    private val queryTrafficTotal: suspend () -> TrafficData,
     private val queryConnections: suspend () -> ConnectionSnapshot,
     private val queryActiveProfileId: suspend () -> String?,
     private val powerStateFlow: Flow<RuntimePowerState>,
@@ -101,74 +100,30 @@ class AppTrafficStatisticsCollector(
     }
 
     private suspend fun collectTrafficData() {
-        val totalTraffic = queryTrafficTotal()
-        val snapshot = queryConnections()
-        ConnectionHistoryManager.updateConnections(snapshot.connections)
+        val snapshot = ConnectionHistoryManager.observe(queryConnections)
         val timestamp = System.currentTimeMillis()
         val currentProfileId = currentProfileId()
             ?: runCatching { queryActiveProfileId() }.getOrNull()
 
-        if (lastTotalUpload < 0L || lastTotalDownload < 0L) {
-            initializeTotals(
-                totalTraffic = totalTraffic,
-                profileId = currentProfileId,
-                forcePersist = true,
-            )
+        // The display traffic value is rounded and sampled separately from the connections.
+        // Keep counter deltas and app attribution on the same raw snapshot.
+        val totalTraffic = snapshot.trafficTotals()
+        val reset = lastTotalUpload < 0L || lastTotalDownload < 0L ||
+            currentProfileId != lastProfileId ||
+            totalTraffic.upload < lastTotalUpload || totalTraffic.download < lastTotalDownload
+        if (reset) {
+            initializeTotals(totalTraffic, currentProfileId, forcePersist = true)
             bootstrapConnectionBaselines(snapshot.connections)
             return
         }
 
-        if (currentProfileId != lastProfileId) {
-            initializeTotals(
-                totalTraffic = totalTraffic,
-                profileId = currentProfileId,
-                forcePersist = true,
-            )
-            bootstrapConnectionBaselines(snapshot.connections)
-            return
-        }
-
-        if (connectionBaselines.isEmpty()) {
-            recordUnattributedDeltaIfNeeded(
-                timestamp = timestamp,
-                currentUpload = totalTraffic.upload,
-                currentDownload = totalTraffic.download,
-            )
-            initializeTotals(
-                totalTraffic = totalTraffic,
-                profileId = currentProfileId,
-                forcePersist = true,
-            )
-            bootstrapConnectionBaselines(snapshot.connections)
-            return
-        }
-
-        if (totalTraffic.upload < lastTotalUpload || totalTraffic.download < lastTotalDownload) {
-            initializeTotals(
-                totalTraffic = totalTraffic,
-                profileId = currentProfileId,
-                forcePersist = true,
-            )
-            bootstrapConnectionBaselines(snapshot.connections)
-            return
-        }
-
+        val firstSample = connectionBaselines.isEmpty()
         val trafficDeltas = linkedMapOf<String, AppTrafficDeltaRecord>()
-        val attributedTotals = collectConnectionDeltas(
-            connections = snapshot.connections,
-            trafficDeltas = trafficDeltas,
-        )
-        val totalUploadDelta = totalTraffic.upload - lastTotalUpload
-        val totalDownloadDelta = totalTraffic.download - lastTotalDownload
-        val unattributedUpload = (totalUploadDelta - attributedTotals.upload).coerceAtLeast(0L)
-        val unattributedDownload = (totalDownloadDelta - attributedTotals.download).coerceAtLeast(0L)
-        if (unattributedUpload > 0L || unattributedDownload > 0L) {
-            trafficDeltas[TrafficStatisticsBuckets.UNATTRIBUTED_APP_KEY] =
-                TrafficStatisticsBuckets.buildUnattributedRecord(
-                    uploadDelta = unattributedUpload,
-                    downloadDelta = unattributedDownload,
-                )
-        }
+        val attributedTotals = collectConnectionDeltas(snapshot.connections, trafficDeltas)
+        totalTraffic.unattributedSince(
+            previous = TrafficData(lastTotalUpload, lastTotalDownload),
+            attributed = attributedTotals,
+        )?.let { trafficDeltas[it.appKey] = it }
 
         if (trafficDeltas.isNotEmpty()) {
             trafficStatisticsStore.recordAppTrafficBatch(
@@ -179,7 +134,7 @@ class AppTrafficStatisticsCollector(
         initializeTotals(
             totalTraffic = totalTraffic,
             profileId = currentProfileId,
-            forcePersist = false,
+            forcePersist = firstSample,
         )
     }
 
@@ -299,33 +254,9 @@ class AppTrafficStatisticsCollector(
         )
     }
 
-    private fun recordUnattributedDeltaIfNeeded(
-        timestamp: Long,
-        currentUpload: Long,
-        currentDownload: Long,
-    ) {
-        if (currentUpload < lastTotalUpload || currentDownload < lastTotalDownload) {
-            return
-        }
-        val uploadDelta = currentUpload - lastTotalUpload
-        val downloadDelta = currentDownload - lastTotalDownload
-        if (uploadDelta <= 0L && downloadDelta <= 0L) {
-            return
-        }
-        trafficStatisticsStore.recordAppTrafficBatch(
-            timestamp = timestamp,
-            records = listOf(
-                TrafficStatisticsBuckets.buildUnattributedRecord(
-                    uploadDelta = uploadDelta,
-                    downloadDelta = downloadDelta,
-                ),
-            ),
-        )
-    }
-
     private fun resetBaselines() {
         trafficStatisticsStore.flushNow()
-        ConnectionHistoryManager.updateConnections(emptyList())
+        ConnectionHistoryManager.endSession()
         connectionBaselines.clear()
         lastTotalUpload = NO_BASELINE
         lastTotalDownload = NO_BASELINE
@@ -359,7 +290,7 @@ class AppTrafficStatisticsCollector(
 
     fun stop() {
         trafficStatisticsStore.flushNow()
-        ConnectionHistoryManager.updateConnections(emptyList())
+        ConnectionHistoryManager.endSession()
         monitoringJob?.cancel()
         monitoringJob = null
         collectionJob?.cancel()
@@ -371,4 +302,16 @@ class AppTrafficStatisticsCollector(
         private const val TAG = "AppTrafficStatsCollector"
         private const val NO_BASELINE = -1L
     }
+}
+
+internal fun ConnectionSnapshot.trafficTotals() = TrafficData(upload = uploadTotal, download = downloadTotal)
+
+internal fun TrafficData.unattributedSince(
+    previous: TrafficData,
+    attributed: TrafficData,
+): AppTrafficDeltaRecord? {
+    val uploadDelta = (upload - previous.upload - attributed.upload).coerceAtLeast(0L)
+    val downloadDelta = (download - previous.download - attributed.download).coerceAtLeast(0L)
+    if (uploadDelta == 0L && downloadDelta == 0L) return null
+    return TrafficStatisticsBuckets.buildUnattributedRecord(uploadDelta, downloadDelta)
 }
