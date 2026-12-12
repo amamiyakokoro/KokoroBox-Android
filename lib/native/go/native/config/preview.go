@@ -6,6 +6,7 @@ import (
 	"github.com/dlclark/regexp2"
 
 	"cfa/native/app"
+	"cfa/native/tunnel"
 
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	mihomoConfig "github.com/metacubex/mihomo/config"
@@ -62,7 +63,7 @@ func buildProxyGroupsFromParsed(
 			Type:    proxy.Type().String(),
 			Now:     group.Now(),
 			Icon:    proxyGroupIcon(group),
-			Hidden:  false,
+			Hidden:  group.Hidden(),
 			Proxies: convertPreviewProxies(group.Proxies(), pattern),
 		})
 	}
@@ -119,15 +120,6 @@ func buildPreviewProxy(
 		Title:    strings.TrimSpace(title),
 		Subtitle: strings.TrimSpace(subtitle),
 		Type:     proxy.Type().String(),
-		Delay:    int(proxy.LastDelayForTestUrl(getPreviewTestURL(proxy))),
+		Delay:    tunnel.ProxyDelay(proxy),
 	}
-}
-
-func getPreviewTestURL(proxy C.Proxy) string {
-	for key := range proxy.ExtraDelayHistories() {
-		if len(key) > 0 {
-			return key
-		}
-	}
-	return "https://www.gstatic.com/generate_204"
 }

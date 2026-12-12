@@ -8,7 +8,6 @@ import (
 
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	C "github.com/metacubex/mihomo/constant"
-	"github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel"
 )
@@ -101,7 +100,6 @@ func QueryProxyGroup(name string, sortMode SortMode, uiSubtitlePattern *regexp2.
 	}
 
 	proxies := convertProxies(g.Proxies(), uiSubtitlePattern)
-	// 	proxies := collectProviders(g.Providers(), uiSubtitlePattern)
 
 	switch sortMode {
 	case Title:
@@ -131,7 +129,7 @@ func QueryProxyGroup(name string, sortMode SortMode, uiSubtitlePattern *regexp2.
 		Type:    g.Type().String(),
 		Now:     g.Now(),
 		Icon:    proxyGroupIcon(g),
-		Hidden:  false,
+		Hidden:  g.Hidden(),
 		Proxies: proxies,
 	}
 }
@@ -204,62 +202,36 @@ func convertProxies(proxies []C.Proxy, uiSubtitlePattern *regexp2.Regexp) []*Pro
 				}
 			}
 		}
-		testURL := "https://www.gstatic.com/generate_204"
-		for k := range p.ExtraDelayHistories() {
-			if len(k) > 0 {
-				testURL = k
-				break
-			}
-		}
-
 		result = append(result, &Proxy{
 			Name:     name,
 			Title:    strings.TrimSpace(title),
 			Subtitle: strings.TrimSpace(subtitle),
 			Type:     p.Type().String(),
-			Delay:    int(p.LastDelayForTestUrl(testURL)),
+			Delay:    ProxyDelay(p),
 		})
 	}
 	return result
 }
 
-func collectProviders(providers []provider.ProxyProvider, uiSubtitlePattern *regexp2.Regexp) []*Proxy {
-	result := make([]*Proxy, 0, 128)
-
-	for _, p := range providers {
-		for _, px := range p.Proxies() {
-			name := px.Name()
-			title := name
-			subtitle := px.Type().String()
-
-			if uiSubtitlePattern != nil {
-				if _, ok := px.Adapter().(outboundgroup.ProxyGroup); !ok {
-					runes := []rune(name)
-					match, err := uiSubtitlePattern.FindRunesMatch(runes)
-					if err == nil && match != nil {
-						title = string(runes[:match.Index]) + string(runes[match.Index+match.Length:])
-						subtitle = string(runes[match.Index : match.Index+match.Length])
-					}
-				}
+// ProxyDelay prefers the URL used by manual checks. For provider-only tests
+// use the latest sample rather than depending on Go's map iteration order.
+func ProxyDelay(p C.Proxy) int {
+	histories := p.ExtraDelayHistories()
+	state := histories[defaultTestURL]
+	if len(state.History) == 0 {
+		for _, other := range histories {
+			if n := len(other.History); n > 0 && (len(state.History) == 0 ||
+				other.History[n-1].Time.After(state.History[len(state.History)-1].Time)) {
+				state = other
 			}
-
-			testURL := "https://www.gstatic.com/generate_204"
-			for k := range px.ExtraDelayHistories() {
-				if len(k) > 0 {
-					testURL = k
-					break
-				}
-			}
-
-			result = append(result, &Proxy{
-				Name:     name,
-				Title:    strings.TrimSpace(title),
-				Subtitle: strings.TrimSpace(subtitle),
-				Type:     px.Type().String(),
-				Delay:    int(px.LastDelayForTestUrl(testURL)),
-			})
 		}
 	}
-
-	return result
+	if len(state.History) == 0 {
+		return 0
+	}
+	delay := state.History[len(state.History)-1].Delay
+	if !state.Alive || delay == 0 || delay == 0xffff {
+		return -1
+	}
+	return int(delay)
 }

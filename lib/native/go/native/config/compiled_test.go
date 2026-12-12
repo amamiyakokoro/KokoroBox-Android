@@ -5,8 +5,10 @@ import (
 	"testing"
 
 	"cfa/native/app"
+	"cfa/native/tunnel"
 	mihomoConfig "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
+	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
 )
 
 // Overrides are compiled by Rust. Go consumes the final YAML rather than the old override types.
@@ -100,6 +102,7 @@ proxies:
 proxy-groups:
   - name: Second
     type: select
+    hidden: true
     icon: https://example.com/icon.svg
     proxies: ["日本 [VM]", Trojan, DIRECT]
   - name: First
@@ -142,7 +145,7 @@ func TestCompiledGroupPreviewPreservesOrderTypesAndSubtitle(t *testing.T) {
 		t.Fatalf("lost group order: %v", names)
 	}
 	group := groups[1]
-	if group.Type != "Selector" || group.Icon != "https://example.com/icon.svg" || len(group.Proxies) != 3 {
+	if !group.Hidden || groups[2].Hidden || group.Type != "Selector" || group.Icon != "https://example.com/icon.svg" || len(group.Proxies) != 3 {
 		t.Fatalf("unexpected group preview: %+v", group)
 	}
 	node := group.Proxies[0]
@@ -185,5 +188,21 @@ func TestCompiledConfigQueryPreservesUnknownFields(t *testing.T) {
 	want := map[string]any{"custom-field": map[string]any{"values": []any{"one", "two"}}}
 	if !reflect.DeepEqual(root, want) {
 		t.Fatalf("lost unknown configuration fields: %#v", root)
+	}
+}
+
+func TestRunningProxyGroupsPreserveVisibility(t *testing.T) {
+	isolatePreviewState(t)
+	cfg, err := mihomoConfig.Parse([]byte(compiledProxyFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxies, providers := mihomoTunnel.UpdateProxies(cfg.Proxies, cfg.Providers)
+	defer mihomoTunnel.UpdateProxies(proxies, providers)
+	for name, hidden := range map[string]bool{"Second": true, "First": false} {
+		group := tunnel.QueryProxyGroup(name, tunnel.Default, nil)
+		if group == nil || group.Hidden != hidden {
+			t.Errorf("expected %s hidden=%v, got %+v", name, hidden, group)
+		}
 	}
 }
