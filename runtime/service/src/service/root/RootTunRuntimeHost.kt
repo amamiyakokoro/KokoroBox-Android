@@ -37,24 +37,18 @@ internal class RootTunRuntimeHost(
     private val service: RootTunRootService,
     private val stateStore: RootTunStateStore,
 ) : RuntimeHost {
-    private var startedBroadcastSent = false
-    private var lastRuntimeSpec: RuntimeSpec? = null
 
     override val context: Context = service
     override val mode: ProxyMode = ProxyMode.RootTun
 
     override fun onStarting(spec: RuntimeSpec) {
-        startedBroadcastSent = false
-        lastRuntimeSpec = spec
         StatusProvider.clearLegacyStateFiles()
         StatusProvider.markRuntimeStarting(ProxyMode.RootTun)
     }
 
     override fun onStarted(spec: RuntimeSpec) {
-        lastRuntimeSpec = spec
         StatusProvider.markRuntimeRunning(ProxyMode.RootTun)
         service.sendClashStarted()
-        startedBroadcastSent = true
     }
 
     override fun onStopped(reason: String?) {
@@ -67,61 +61,40 @@ internal class RootTunRuntimeHost(
     }
 
     override fun onSnapshotChanged(snapshot: RuntimeSnapshot) {
-        stateStore.updateStatus(snapshot.toRootTunStatus(lastRuntimeSpec))
+        stateStore.updateStatus(snapshot.toRootTunStatus(service.runtimeSpec))
         service.publishStatusChanged()
-        if (snapshot.phase == RuntimePhase.Running && !startedBroadcastSent) {
-            service.sendClashStarted()
-            startedBroadcastSent = true
-        }
     }
 
-    override fun onLogReady(ready: Boolean) {
-        val current = stateStore.snapshot()
-        stateStore.updateStatus(
-            current.copy(
-                controllerReady = true,
-                runtimeReady = ready || current.runtimeReady,
-            ),
-        )
-    }
+    override fun onLogReady(ready: Boolean) = Unit
 
     override fun onLogItem(log: LogMessage) = Unit
 
     override fun reportFailure(error: String) {
         StatusProvider.markRuntimeFailed(ProxyMode.RootTun)
-        stateStore.updateStatus(
-            stateStore.snapshot().copy(
-                state = RootTunState.Failed,
-                running = false,
-                lastError = error,
-                runtimeReady = false,
-            ),
-        )
-        service.publishStatusChanged()
         service.sendClashStopped(error)
     }
+}
 
-    private fun RuntimeSnapshot.toRootTunStatus(spec: RuntimeSpec?): RootTunStatus {
-        val state = when (phase) {
-            RuntimePhase.Idle -> RootTunState.Idle
-            RuntimePhase.Starting -> RootTunState.Starting
-            RuntimePhase.Running -> RootTunState.Running
-            RuntimePhase.Stopping -> RootTunState.Stopping
-            RuntimePhase.Failed -> RootTunState.Failed
-        }
-        return RootTunStatus(
-            state = state,
-            running = state.isActive,
-            lastError = lastError,
-            profileUuid = profileUuid,
-            profileName = profileName,
-            runtimeReady = phase == RuntimePhase.Running,
-            controllerReady = true,
-            startedAt = startedAt,
-            staticPlanFingerprint = spec?.staticPlanFingerprint,
-            transportFingerprint = spec?.transportFingerprint,
-            overrideFingerprint = effectiveFingerprint ?: spec?.effectiveFingerprint,
-            profileFingerprint = spec?.profileFingerprint,
-        )
+internal fun RuntimeSnapshot.toRootTunStatus(spec: RuntimeSpec?): RootTunStatus {
+    val state = when (phase) {
+        RuntimePhase.Idle -> RootTunState.Idle
+        RuntimePhase.Starting -> RootTunState.Starting
+        RuntimePhase.Running -> RootTunState.Running
+        RuntimePhase.Stopping -> RootTunState.Stopping
+        RuntimePhase.Failed -> RootTunState.Failed
     }
+    return RootTunStatus(
+        state = state,
+        running = state.isActive,
+        lastError = lastError,
+        profileUuid = profileUuid,
+        profileName = profileName,
+        runtimeReady = phase == RuntimePhase.Running,
+        controllerReady = true,
+        startedAt = startedAt,
+        staticPlanFingerprint = spec?.staticPlanFingerprint,
+        transportFingerprint = spec?.transportFingerprint,
+        overrideFingerprint = effectiveFingerprint ?: spec?.effectiveFingerprint,
+        profileFingerprint = spec?.profileFingerprint,
+    )
 }

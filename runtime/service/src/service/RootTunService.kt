@@ -95,17 +95,25 @@ class RootTunService : BaseService() {
                 return START_NOT_STICKY
             }
 
-            ACTION_START, null -> {
+            ACTION_PREPARE, ACTION_START, null -> {
                 val cachedStatus = stateStore.snapshot()
+                val preparing = intent?.action == ACTION_PREPARE
                 val initialNotification = buildNotification(
                     NotificationPresentationFactory.createStatus(
                         profileName = cachedStatus.profileName
                             ?: getString(LocaleR.string.service_notification_unknown_profile),
-                        status = describeStatus(cachedStatus),
+                        status = if (preparing || intent == null) {
+                            getString(LocaleR.string.service_notification_starting)
+                        } else {
+                            describeStatus(cachedStatus)
+                        },
                     ),
                 )
                 lastNotificationFingerprint = notificationFingerprint(initialNotification)
                 startForeground(NOTIFICATION_ID, initialNotification)
+                // The controller starts observation after startRootTun returns. The new daemon
+                // is legitimately idle while its first spec is still being prepared.
+                if (preparing) return START_NOT_STICKY
                 if (!cachedStatus.state.isActive && !cachedStatus.state.isRecovering) {
                     stopSelf()
                     return START_NOT_STICKY
@@ -172,7 +180,8 @@ class RootTunService : BaseService() {
                                 verificationFailed.value = false
                                 observedStatus.value = snapshot
                                 val statusPresentationChanged =
-                                    snapshot.state != lastStatus.state || snapshot.profileName != lastStatus.profileName
+                                    snapshot.state != lastStatus.state || snapshot.profileName != lastStatus.profileName ||
+                                        snapshot.lastError != lastStatus.lastError
                                 lastStatus = snapshot
                                 syncStatus(snapshot)
 
@@ -206,7 +215,7 @@ class RootTunService : BaseService() {
                                 if (!statusPresentationChanged && !trafficDisplayChanged && !trafficRefreshDue) {
                                     return@collect
                                 }
-                                val presentation = if (snapshot.state == RootTunState.Running) {
+                                val presentation = if (snapshot.state == RootTunState.Running && snapshot.lastError == null) {
                                     if (showTraffic) {
                                         lastTrafficNotificationAt = now
                                         buildTrafficPresentation(profileName)
@@ -270,7 +279,7 @@ class RootTunService : BaseService() {
         val status = stateStore.snapshot()
         val profileName = status.profileName
             ?: getString(LocaleR.string.service_notification_unknown_profile)
-        val presentation = if (status.state == RootTunState.Running && shouldShowTrafficNotification()) {
+        val presentation = if (status.state == RootTunState.Running && status.lastError == null && shouldShowTrafficNotification()) {
             buildTrafficPresentation(profileName)
         } else {
             NotificationPresentationFactory.createStatus(
@@ -372,7 +381,9 @@ class RootTunService : BaseService() {
     private fun describeStatus(status: RootTunStatus): String {
         return when (status.state) {
             RootTunState.Starting -> getString(LocaleR.string.service_notification_starting)
-            RootTunState.Running -> getString(LocaleR.string.service_notification_running)
+            RootTunState.Running -> status.lastError?.let {
+                getString(R.string.root_tun_reload_rejected, it)
+            } ?: getString(LocaleR.string.service_notification_running)
             RootTunState.Stopping -> getString(LocaleR.string.service_notification_stopping)
             RootTunState.Failed -> getString(
                 LocaleR.string.service_notification_failed_format,
@@ -393,6 +404,7 @@ class RootTunService : BaseService() {
     }
 
     companion object {
+        private const val ACTION_PREPARE = "com.amamiyakokoro.box.ROOT_TUN_SERVICE_PREPARE"
         private const val ACTION_START = "com.amamiyakokoro.box.ROOT_TUN_SERVICE_START"
         private const val ACTION_STOP = "com.amamiyakokoro.box.ROOT_TUN_SERVICE_STOP"
         private const val NOTIFICATION_ID = 1003
@@ -400,8 +412,9 @@ class RootTunService : BaseService() {
         private const val CHANNEL_NAME = "Clash RootTun Service"
         private const val TODAY_TRAFFIC_REFRESH_INTERVAL_MS = 30_000L
 
-        fun start(context: Context) {
-            val intent = Intent(context, RootTunService::class.java).setAction(ACTION_START)
+        fun start(context: Context, preparing: Boolean = false) {
+            val intent = Intent(context, RootTunService::class.java)
+                .setAction(if (preparing) ACTION_PREPARE else ACTION_START)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {

@@ -50,6 +50,7 @@ import com.amamiyakokoro.box.service.RootTunService
 import com.amamiyakokoro.box.service.StatusProvider
 import com.amamiyakokoro.box.service.common.constants.Intents
 import com.amamiyakokoro.box.service.common.util.appContextOrSelf
+import com.amamiyakokoro.box.service.root.RootTunState
 import com.amamiyakokoro.box.service.root.RootTunStateStore
 import com.amamiyakokoro.box.service.root.RootTunStatus
 import com.amamiyakokoro.box.service.runtime.entity.Profile
@@ -243,7 +244,6 @@ class ProxyFacade(
         operationMutex.withLock {
             val configuredMode = networkSettingsStorage.proxyMode.value
             StatusProvider.reconcilePersistedRuntimeState()
-            val shouldBootstrapRootTun = shouldBootstrapRootTunRuntime()
             val rootStatus = resolveObservedRootTunStatus()
             applyRootTunStatus(rootStatus)
             val owner = ProxyRuntimeOwnership.detectOwner(rootStatus, ::isLocalSessionActive)
@@ -252,7 +252,7 @@ class ProxyFacade(
                 stopTrafficPolling()
                 clearRuntimeState(resetGroups = false)
                 publishRuntimeSnapshot(RuntimeStateMapper.idleSnapshot(configuredMode))
-                if (shouldBootstrapRootTun) {
+                if (shouldBootstrapRootTunRuntime()) {
                     scheduleRootTunBootstrap()
                 } else {
                     stopRootTunBootstrap()
@@ -286,7 +286,7 @@ class ProxyFacade(
                 stopTrafficPolling()
                 refreshPreviewStateSafely()
             }
-            if (owner == RuntimeOwner.RootTun) {
+            if (owner == RuntimeOwner.RootTun && rootStatus.state.isRecovering) {
                 scheduleRootTunBootstrap()
             }
         }
@@ -358,7 +358,7 @@ class ProxyFacade(
                 throw error
             }
             if (targetOwner == RuntimeOwner.RootTun) {
-                applyRootTunStatus(RootTunStatus(state = com.amamiyakokoro.box.service.root.RootTunState.Starting))
+                applyRootTunStatus(RootTunStatus(state = RootTunState.Starting))
                 scheduleRootTunBootstrap()
                 handleRuntimeStarted(forceOwner = RuntimeOwner.RootTun)
             }
@@ -777,7 +777,7 @@ class ProxyFacade(
         }
         if (owner == RuntimeOwner.RootTun) {
             stopRootTunBootstrap()
-            applyRootTunStatus(RootTunStatus(state = com.amamiyakokoro.box.service.root.RootTunState.Stopping))
+            applyRootTunStatus(RootTunStatus(state = RootTunState.Stopping))
         }
 
         stopTrafficPolling()
@@ -929,29 +929,17 @@ class ProxyFacade(
         val configuredMode = networkSettingsStorage.proxyMode.value
         clearLegacyRuntimeCaches()
         StatusProvider.reconcilePersistedRuntimeState()
-        val persistedRootStatus = rootTunStateStore.snapshot()
-        val shouldBootstrapRootTun = shouldBootstrapRootTunRuntime(persistedRootStatus)
-        val rootStatus = persistedRootStatus.takeIf(::shouldAttachRootTunForegroundService) ?: RootTunStatus()
-        applyRootTunStatus(rootStatus)
-        val owner = ProxyRuntimeOwnership.detectOwner(rootStatus, ::isLocalSessionActive)
-
-        if (owner == RuntimeOwner.None) {
-            clearRuntimeState(resetGroups = false)
-            publishRuntimeSnapshot(RuntimeStateMapper.idleSnapshot(configuredMode))
-            if (shouldBootstrapRootTun) {
-                scheduleRootTunBootstrap()
-            } else {
-                stopRootTunBootstrap()
-            }
-            scope.launch { refreshPreviewStateSafely() }
+        if (shouldBootstrapRootTunRuntime()) {
+            // A saved Running record is only a hint to probe. Never attach the notification
+            // or start polling traffic until the daemon confirms its own live snapshot.
+            scope.launch { reconcileRuntimeState() }
             return
         }
-
-        if (owner != RuntimeOwner.RootTun) {
-            stopRootTunBootstrap()
-        }
-        if (owner == RuntimeOwner.RootTun) {
-            ensureRootTunServiceAttached(rootStatus)
+        val rootStatus = RootTunStatus()
+        val owner = ProxyRuntimeOwnership.detectOwner(rootStatus, ::isLocalSessionActive)
+        if (owner == RuntimeOwner.None) {
+            scope.launch { refreshPreviewStateSafely() }
+            return
         }
 
         publishRuntimeSnapshot(
@@ -973,10 +961,6 @@ class ProxyFacade(
             stopTrafficPolling()
             scope.launch { refreshPreviewStateSafely() }
         }
-        if (owner == RuntimeOwner.RootTun) {
-            scheduleRootTunBootstrap()
-            scope.launch { reconcileRootTunRuntimeStateSafely() }
-        }
     }
 
     private fun detectActiveOwner(): RuntimeOwner {
@@ -995,9 +979,12 @@ class ProxyFacade(
             RootTunController.queryStatus(appContext)
         }.onSuccess { status ->
             rootTunStateStore.updateStatus(status)
+            if (!status.state.isActive && StatusProvider.isRuntimeActive(ProxyMode.RootTun)) {
+                StatusProvider.markRuntimeIdle(ProxyMode.RootTun)
+            }
         }.getOrElse { error ->
             Timber.d(error, "RootTun live status unavailable during runtime reconcile")
-            rootTunStateStore.snapshot()
+            _rootTunStatus.value.takeIf { shouldBootstrapRootTunRuntime() } ?: RootTunStatus()
         }
     }
 
@@ -1099,23 +1086,21 @@ class ProxyFacade(
         scope.launch { refreshPreviewStateSafely() }
     }
 
-    private fun handleRuntimeFailure(error: String?) {
-        val generation = nextGeneration()
-        stopRootTunBootstrap()
-        if (!isRootSessionActive()) {
-            rootTunStateStore.markIdle(error)
-            applyRootTunStatus(rootTunStateStore.snapshot())
+    private suspend fun handleRuntimeFailure(error: String?) {
+        // A rejected reload may have kept the previous tunnel and profile intact.
+        reconcileRuntimeState()
+        val snapshot = _runtimeSnapshot.value
+        if (snapshot.owner == RuntimeOwner.RootTun && snapshot.phase == RuntimePhase.Running) {
+            publishRuntimeSnapshot(snapshot.copy(lastError = snapshot.lastError ?: error))
+        } else if (snapshot.owner == RuntimeOwner.None) {
+            publishRuntimeSnapshot(
+                RuntimeStateMapper.idleSnapshot(
+                    configuredMode = networkSettingsStorage.proxyMode.value,
+                    generation = nextGeneration(),
+                    lastError = error ?: "root runtime failed",
+                ),
+            )
         }
-        clearRuntimeState(resetGroups = false)
-        publishRuntimeSnapshot(
-            RuntimeStateMapper.idleSnapshot(
-                configuredMode = networkSettingsStorage.proxyMode.value,
-                generation = generation,
-                lastError = error ?: "root runtime failed",
-            ),
-        )
-        stopTrafficPolling()
-        scope.launch { refreshPreviewStateSafely() }
     }
 
     private suspend fun refreshAllSafely() {
@@ -1250,36 +1235,7 @@ class ProxyFacade(
             .getOrElse { rootTunStateStore.snapshot() }
     }
 
-    private suspend fun reconcileRootTunRuntimeStateSafely() {
-        runCatchingCancellable {
-            val persistedStatus = rootTunStateStore.snapshot()
-            if (!shouldAttachRootTunForegroundService(persistedStatus)) {
-                return@runCatchingCancellable
-            }
-            ensureRootTunServiceAttached(persistedStatus)
-            val status = RootTunController.queryStatus(appContext)
-            rootTunStateStore.updateStatus(status)
-            applyRootTunStatus(status)
-            val configuredMode = networkSettingsStorage.proxyMode.value
-            publishRuntimeSnapshot(
-                ProxyRuntimeOwnership.activeSnapshot(
-                    owner = RuntimeOwner.RootTun,
-                    configuredMode = configuredMode,
-                    rootStatus = status,
-                    localPhase = LocalRuntimePhase.Idle,
-                ),
-            )
-            if (status.state == com.amamiyakokoro.box.service.root.RootTunState.Running) {
-                applyPreferredTunnelModeSafely()
-                startTrafficPolling()
-                refreshAllSafely()
-            }
-        }.onFailure { error ->
-            Timber.d(error, "RootTun bootstrap reconcile skipped")
-        }
-    }
-
-    private fun ensureRootTunServiceAttached(status: RootTunStatus = rootTunStateStore.snapshot()) {
+    private fun ensureRootTunServiceAttached(status: RootTunStatus) {
         if (!shouldAttachRootTunForegroundService(status)) {
             return
         }
@@ -1290,40 +1246,11 @@ class ProxyFacade(
     private fun scheduleRootTunBootstrap() {
         if (rootTunBootstrapJob?.isActive == true) return
         rootTunBootstrapJob = scope.launch {
-            repeat(ROOT_TUN_BOOTSTRAP_ATTEMPTS) { attempt ->
-                val persistedStatus = rootTunStateStore.snapshot()
-                if (!shouldAttachRootTunForegroundService(persistedStatus)) {
-                    return@launch
-                }
-
-                val status = runCatchingCancellable {
-                    ensureRootTunServiceAttached(persistedStatus)
-                    RootTunController.queryStatus(appContext)
-                }.getOrNull()
-
-                if (status != null) {
-                    rootTunStateStore.updateStatus(status)
-                    applyRootTunStatus(status)
-                    val configuredMode = networkSettingsStorage.proxyMode.value
-                    publishRuntimeSnapshot(
-                        ProxyRuntimeOwnership.activeSnapshot(
-                            owner = RuntimeOwner.RootTun,
-                            configuredMode = configuredMode,
-                            rootStatus = status,
-                            localPhase = LocalRuntimePhase.Idle,
-                        ),
-                    )
-                    if (status.state == com.amamiyakokoro.box.service.root.RootTunState.Running) {
-                        applyPreferredTunnelModeSafely()
-                        startTrafficPolling()
-                        refreshAllSafely()
-                        return@launch
-                    }
-                }
-
-                if (attempt < ROOT_TUN_BOOTSTRAP_ATTEMPTS - 1) {
-                    delay(ROOT_TUN_BOOTSTRAP_DELAY_MS)
-                }
+            repeat(ROOT_TUN_BOOTSTRAP_ATTEMPTS) {
+                if (!shouldBootstrapRootTunRuntime()) return@launch
+                reconcileRuntimeState()
+                if (_runtimeSnapshot.value.running) return@launch
+                delay(ROOT_TUN_BOOTSTRAP_DELAY_MS)
             }
         }
     }

@@ -53,7 +53,7 @@ import com.amamiyakokoro.box.data.store.TrafficStatisticsStore
 import com.amamiyakokoro.box.runtime.client.ProfilesRepository
 import com.amamiyakokoro.box.runtime.client.ProxyFacade
 import com.amamiyakokoro.box.runtime.client.RuntimeStateMapper
-import com.amamiyakokoro.box.runtime.client.root.RootTunReloadScheduler
+import com.amamiyakokoro.box.service.root.RootTunReloadScheduler
 import com.amamiyakokoro.box.service.ServicePowerController
 import com.amamiyakokoro.box.service.common.constants.Intents
 import com.amamiyakokoro.box.common.util.AppLanguageManager

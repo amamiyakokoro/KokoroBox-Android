@@ -279,7 +279,7 @@ class HomeViewModel(
                 .map { snapshot -> Triple(snapshot.phase, snapshot.lastError, snapshot.generation) }
                 .distinctUntilChanged()
                 .collect { (phase, lastError, _) ->
-                    if (phase == RuntimePhase.Failed && !lastError.isNullOrBlank()) {
+                    if ((phase == RuntimePhase.Failed || phase == RuntimePhase.Running) && !lastError.isNullOrBlank()) {
                         showError(UiText.Dynamic(lastError))
                     }
                 }

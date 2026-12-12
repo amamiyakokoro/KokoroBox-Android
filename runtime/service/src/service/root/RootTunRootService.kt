@@ -40,6 +40,7 @@ import kotlinx.serialization.builtins.serializer
 
 class RootTunRootService : RootService() {
     private lateinit var runtime: SessionRuntime
+    internal val runtimeSpec: RuntimeSpec? get() = runtime.currentSpec
     private lateinit var stateStore: RootTunStateStore
     private lateinit var startupLogStore: RootTunStartupLogStore
     private lateinit var runtimeSpecFactory: SessionRuntimeSpecFactory
@@ -75,22 +76,6 @@ class RootTunRootService : RootService() {
             startupLogStore.append("ROOT_TUN root-service: binder branch=start source=${request.source}")
             val spec = createSpec("start")
             startupLogStore.append("ROOT_TUN root-service: binder branch=start transport=${spec.transportFingerprint}")
-            stateStore.updateStatus(
-                stateStore.snapshot().copy(
-                    state = RootTunState.Starting,
-                    running = true,
-                    profileUuid = spec.profileUuid,
-                    profileName = spec.profileName,
-                    runtimeReady = false,
-                    controllerReady = true,
-                    startedAt = System.currentTimeMillis(),
-                    staticPlanFingerprint = spec.staticPlanFingerprint,
-                    transportFingerprint = spec.transportFingerprint,
-                    overrideFingerprint = spec.effectiveFingerprint,
-                    profileFingerprint = spec.profileFingerprint,
-                    lastError = null,
-                ),
-            )
             return encodeResult(runtime.start(spec))
         }
 
@@ -103,19 +88,7 @@ class RootTunRootService : RootService() {
         override fun reloadActiveProfile(requestJson: String): String {
             val request = decodeRequest(requestJson)
             startupLogStore.append("ROOT_TUN root-service: binder branch=reload source=${request.source}")
-            val spec = createSpec("reload")
-            val currentTransport = stateStore.snapshot().transportFingerprint
-            return if (currentTransport != null && currentTransport != spec.transportFingerprint) {
-                startupLogStore.append(
-                    "ROOT_TUN root-service: binder branch=reload action=restart currentTransport=$currentTransport nextTransport=${spec.transportFingerprint}"
-                )
-                encodeResult(runtime.restart(spec))
-            } else {
-                startupLogStore.append(
-                    "ROOT_TUN root-service: binder branch=reload action=reload currentTransport=$currentTransport nextTransport=${spec.transportFingerprint}"
-                )
-                encodeResult(runtime.reload(spec))
-            }
+            return encodeResult(runtime.reload { createSpec("reload") })
         }
 
         override fun stopRootTun(): String {
@@ -127,7 +100,9 @@ class RootTunRootService : RootService() {
         }
 
         override fun queryStatus(): String {
-            return RootTunJson.Default.encodeToString(RootTunStatus.serializer(), stateStore.snapshot())
+            // A newly bound process may have inherited an active MMKV record from a dead daemon.
+            val status = runtime.snapshot().toRootTunStatus(runtimeSpec)
+            return RootTunJson.Default.encodeToString(RootTunStatus.serializer(), status)
         }
 
         override fun queryTunnelStateJson(): String {
@@ -241,6 +216,7 @@ class RootTunRootService : RootService() {
         MMKV.initialize(this)
         ServiceLanguageRuntime.applyAppLanguage(this)
         stateStore = RootTunStateStore(this)
+        if (stateStore.snapshot().state.isActive) stateStore.markIdle()
         startupLogStore = RootTunStartupLogStore(this)
         runtimeSpecFactory = SessionRuntimeSpecFactory(this)
         runtimeHost = RootTunRuntimeHost(this, stateStore)

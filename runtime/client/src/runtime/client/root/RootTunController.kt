@@ -80,18 +80,7 @@ object RootTunController {
         val request = RootTunStartRequest(source = "controller.start")
         startupLogStore.append("ROOT_TUN controller: prepare=${System.currentTimeMillis() - startAt}ms")
         val foregroundStartAt = System.currentTimeMillis()
-        val current = stateStore.snapshot()
-        stateStore.updateStatus(
-            current.copy(
-                state = RootTunState.Starting,
-                running = true,
-                runtimeReady = false,
-                controllerReady = true,
-                startedAt = startAt,
-                lastError = null,
-            ),
-        )
-        RootTunService.start(appContext)
+        RootTunService.start(appContext, preparing = true)
         startupLogStore.append("ROOT_TUN controller: fgService=${System.currentTimeMillis() - foregroundStartAt}ms")
         return start(appContext, request, stateStore, startupLogStore, startAt)
     }
@@ -133,7 +122,10 @@ object RootTunController {
         }
 
         return try {
-            runCatching { stateStore.updateStatus(queryStatus(context)) }
+            val liveStatus = queryStatus(context)
+            check(liveStatus.state == RootTunState.Running) { liveStatus.lastError ?: "Root TUN did not start" }
+            stateStore.updateStatus(liveStatus)
+            RootTunService.start(appContext)
             startupLogStore.append("ROOT_TUN controller: total=${System.currentTimeMillis() - startedAt}ms")
             result
         } catch (error: Throwable) {
@@ -158,35 +150,6 @@ object RootTunController {
             stateStore.markIdle(message)
             RootTunOperationResult(success = false, error = message)
         }
-    }
-
-    suspend fun reload(context: Context): RootTunOperationResult {
-        if (!isRuntimeActive(context)) {
-            return RootTunOperationResult(success = true)
-        }
-
-        val appContext = context.appContextOrSelf
-        val startupLogStore = RootTunStartupLogStore(appContext)
-        val stateStore = RootTunStateStore(appContext)
-        val currentStatus = stateStore.snapshot()
-        val request = RootTunStartRequest(source = "controller.reload")
-        startupLogStore.append("ROOT_TUN controller: reload request currentTransport=${currentStatus.transportFingerprint}")
-
-        val result = runCatching {
-            remoteCall(appContext) { service ->
-                startupLogStore.append("ROOT_TUN controller: reload branch=service")
-                val resultJson = service.reloadActiveProfile(
-                    RootTunJson.Default.encodeToString(RootTunStartRequest.serializer(), request),
-                )
-                RootTunJson.Default.decodeFromString(RootTunOperationResult.serializer(), resultJson)
-            }
-        }.getOrElse { error ->
-            return RootTunOperationResult(success = false, error = error.message ?: "RootTun reload failed")
-        }
-        if (result.success) {
-            runCatching { stateStore.updateStatus(queryStatus(appContext)) }
-        }
-        return result
     }
 
     suspend fun stop(context: Context): RootTunOperationResult {

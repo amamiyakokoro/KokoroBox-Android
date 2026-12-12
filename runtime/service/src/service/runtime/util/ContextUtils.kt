@@ -25,6 +25,7 @@ package com.amamiyakokoro.box.service.runtime.util
 import android.content.Context
 import android.content.Intent
 import com.amamiyakokoro.box.service.common.constants.Intents
+import com.amamiyakokoro.box.service.root.RootTunReloadScheduler
 import java.io.File
 import java.util.*
 
@@ -45,6 +46,12 @@ fun Context.sendProfileChanged(uuid: UUID) {
         .putExtra(Intents.EXTRA_UUID, uuid.toString())
 
     sendBroadcastSelf(intent)
+}
+
+/** Only a committed download should refresh the selected subscription in the root process. */
+internal fun Context.sendProfileUpdated(uuid: UUID) {
+    sendProfileChanged(uuid)
+    RootTunReloadScheduler.onProfileUpdated(this, uuid)
 }
 
 fun Context.sendProfileLoaded(uuid: UUID) {

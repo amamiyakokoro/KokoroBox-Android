@@ -123,6 +123,16 @@ internal object RootTunServiceBridge {
         return result
     }
 
+    suspend fun reload(context: Context, source: String): RootTunOperationResult {
+        val request = RootTunStartRequest(source = source)
+        return remoteCall(context) { service ->
+            val result = service.reloadActiveProfile(
+                RootTunJson.Default.encodeToString(RootTunStartRequest.serializer(), request),
+            )
+            RootTunJson.Default.decodeFromString(RootTunOperationResult.serializer(), result)
+        }
+    }
+
     suspend fun stop(context: Context): RootTunOperationResult {
         val result = remoteCall(
             context = context,

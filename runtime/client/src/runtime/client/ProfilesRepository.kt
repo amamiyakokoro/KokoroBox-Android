@@ -26,7 +26,7 @@ import android.content.Context
 import android.content.Intent
 import com.amamiyakokoro.box.core.data.RepositoryUtils.safeApiCall
 import com.amamiyakokoro.box.remote.ServiceClient
-import com.amamiyakokoro.box.runtime.client.root.RootTunReloadScheduler
+import com.amamiyakokoro.box.service.root.RootTunReloadScheduler
 import com.amamiyakokoro.box.service.common.constants.Intents
 import com.amamiyakokoro.box.service.common.util.appContextOrSelf
 import com.amamiyakokoro.box.service.remote.IFetchObserver

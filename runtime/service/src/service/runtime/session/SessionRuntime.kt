@@ -51,8 +51,11 @@ class SessionRuntime(
     private val lock = Any()
     @Volatile
     private var interruptReason: String? = null
-    private var currentSpec: RuntimeSpec? = null
+    @Volatile
+    internal var currentSpec: RuntimeSpec? = null
+        private set
     private var logCollectionEnabled = false
+    @Volatile
     private var currentSnapshot: RuntimeSnapshot = RuntimeSnapshot(targetMode = host.mode)
     private var networkObserver: ServiceNetworkObserver? = null
     private val queryCache = SessionRuntimeQueryCache()
@@ -60,7 +63,11 @@ class SessionRuntime(
         host = host,
         scope = scope,
     ) { ready ->
-        publishSnapshot(currentSnapshot.copy(logReady = ready))
+        synchronized(lock) {
+            if (currentSnapshot.phase == RuntimePhase.Running && currentSnapshot.logReady != ready) {
+                publishSnapshot(currentSnapshot.copy(logReady = ready))
+            }
+        }
     }
 
     fun start(spec: RuntimeSpec): RuntimeOperationResult {
@@ -83,20 +90,47 @@ class SessionRuntime(
         }
     }
 
-    fun reload(spec: RuntimeSpec): RuntimeOperationResult {
+    fun reload(spec: RuntimeSpec): RuntimeOperationResult = reload { spec }
+
+    internal fun reload(createSpec: () -> RuntimeSpec): RuntimeOperationResult {
         return synchronized(lock) {
-            clearInterruptRequest()
+            val active = currentSpec
+            if (active == null || currentSnapshot.phase != RuntimePhase.Running) {
+                return@synchronized RuntimeOperationResult(success = false, error = "runtime not running")
+            }
+            // Resolve the current profile under the same lock as the load. A second client
+            // must not apply a spec prepared before the first client's changes.
+            val spec = runCatching(createSpec).getOrElse { error ->
+                val reason = error.message ?: "reload runtime spec failed"
+                publishSnapshot(currentSnapshot.copy(lastError = reason))
+                startupLog(active, "reload rejected, kept current runtime: $reason")
+                return@synchronized RuntimeOperationResult(success = false, error = reason)
+            }
+            if (interruptReason != null) return@synchronized RuntimeOperationResult(success = true)
+            if (active.transportFingerprint != spec.transportFingerprint) {
+                startupLog(spec, "session: transport changed, restarting")
+                return@synchronized restart(spec)
+            }
+            val reload = RuntimeReload(currentSnapshot)
             runCatching {
                 startupLog(spec, "session: reload begin")
-                reloadInternal(spec)
+                reload.load(spec, ::compileAndLoad)
+                finishReload(spec)
                 RuntimeOperationResult(success = true)
             }.getOrElse { error ->
                 if (error is RuntimeInterruptedException) {
                     startupLog(spec, "session: reload interrupted reason=${error.message}")
                     RuntimeOperationResult(success = true)
                 } else {
-                    startupLog(spec, "failed=${error.message ?: "reload runtime failed"}")
-                    RuntimeOperationResult(success = false, error = error.message ?: "reload runtime failed")
+                    val reason = error.message ?: "reload runtime failed"
+                    val restored = reload.recoverableSnapshot(reason)
+                    if (restored != null) {
+                        publishSnapshot(restored)
+                        startupLog(spec, "reload rejected, kept current runtime: $reason")
+                    } else {
+                        rollback(spec, reason)
+                    }
+                    RuntimeOperationResult(success = false, error = reason)
                 }
             }
         }
@@ -161,7 +195,6 @@ class SessionRuntime(
         return if (currentSnapshot.phase == RuntimePhase.Running) {
             Clash.queryTrafficNow().also {
                 queryCache.updateTrafficNow(it)
-                publishSnapshot(currentSnapshot.copy(trafficReady = true))
             }
         } else {
             0L
@@ -172,7 +205,6 @@ class SessionRuntime(
         return if (currentSnapshot.phase == RuntimePhase.Running) {
             Clash.queryTrafficTotal().also {
                 queryCache.updateTrafficTotal(it)
-                publishSnapshot(currentSnapshot.copy(trafficReady = true))
             }
         } else {
             0L
@@ -188,7 +220,8 @@ class SessionRuntime(
     }
 
     fun queryAllProxyGroups(excludeNotSelectable: Boolean): List<ProxyGroup> {
-        if (currentSnapshot.phase != RuntimePhase.Running) return emptyList()
+        val before = currentSnapshot
+        if (before.phase != RuntimePhase.Running) return emptyList()
         val groups = runCatching {
             Clash.queryGroupNames(excludeNotSelectable).map { Clash.queryGroup(it, ProxySort.Default) }
         }.getOrElse {
@@ -199,8 +232,15 @@ class SessionRuntime(
                 ensureRuntimeSnapshot().proxyGroups
             }
         }
-        queryCache.replaceProxyGroups(groups)
-        publishSnapshot(currentSnapshot.copy(groupsReady = groups.isNotEmpty()))
+        synchronized(lock) {
+            // A reload or stop may have completed while the native query was running.
+            if (currentSnapshot === before) {
+                queryCache.replaceProxyGroups(groups)
+                if (before.groupsReady != groups.isNotEmpty()) {
+                    publishSnapshot(before.copy(groupsReady = groups.isNotEmpty()))
+                }
+            }
+        }
         return groups
     }
 
@@ -380,20 +420,7 @@ class SessionRuntime(
         startupLog(spec, "started")
     }
 
-    private fun reloadInternal(spec: RuntimeSpec) {
-        check(currentSpec != null) { "runtime not started" }
-        publishSnapshot(
-            currentSnapshot.copy(
-                phase = RuntimePhase.Starting,
-                profileUuid = spec.profileUuid,
-                profileName = spec.profileName,
-                effectiveFingerprint = spec.effectiveFingerprint,
-                groupsReady = false,
-                trafficReady = false,
-            ),
-        )
-
-        compileAndLoad(spec)
+    private fun finishReload(spec: RuntimeSpec) {
         awaitProxyGroupsReady(spec)
         ensureNotInterrupted(spec)
         restoreSelections(spec)
@@ -404,6 +431,8 @@ class SessionRuntime(
         publishSnapshot(
             currentSnapshot.copy(
                 phase = RuntimePhase.Running,
+                profileUuid = spec.profileUuid,
+                profileName = spec.profileName,
                 profileReady = true,
                 groupsReady = queryCache.snapshot().proxyGroups.isNotEmpty(),
                 trafficReady = true,
@@ -491,8 +520,6 @@ class SessionRuntime(
         ensureNotInterrupted(spec)
         startupLog(spec, "runtime load: loadCompiledConfig(${spec.runtimeConfigPath}) begin")
         runBlocking { Clash.loadCompiledConfig(File(spec.runtimeConfigPath)).await() }
-        startupLog(spec, "runtime load: loadCompiledConfig done")
-        ensureNotInterrupted(spec)
     }
 
     private fun awaitProxyGroupsReady(spec: RuntimeSpec) {
