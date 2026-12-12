@@ -42,7 +42,6 @@ jobs:
             exit 1
           fi
           version="${base_version}-nightly"
-          base_code="$(sed -n 's/^project\.version\.code=//p' gradle.properties)"
           release_tag="v${base_version}"
           if git rev-parse --verify --quiet "${release_tag}^{commit}" >/dev/null; then
             nightly_base="${release_tag}"
@@ -54,13 +53,8 @@ jobs:
             fi
             nightly_base="$version_anchor"
           fi
-          nightly_offset="$(git rev-list --count "${nightly_base}..HEAD")"
-          nightly_offset="$((nightly_offset > 0 ? nightly_offset : 1))"
-          if (( nightly_offset > 99 )); then
-            echo "More than 99 commits since ${nightly_base}; bump the release version before publishing another nightly" >&2
-            exit 1
-          fi
-          version_code="$((base_code + nightly_offset))"
+          distance="$(git rev-list --count "${nightly_base}..HEAD")"
+          version_code="$(python3 scripts/ci-release.py nightly-version-code "$distance")"
           sdk="$(python3 scripts/ci-release.py sdk-platform)"
           sed -i "s/^project\.version\.name=.*/project.version.name=${version}/" gradle.properties
           sed -i "s/^project\.version\.code=.*/project.version.code=${version_code}/" gradle.properties

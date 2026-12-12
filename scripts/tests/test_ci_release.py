@@ -43,6 +43,14 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 ci.validate_tag(tag)
 
+    def test_nightlies_increase_from_the_release_commit_and_reserve_the_next_release(self):
+        for distance, expected in ((0, 9401), (1, 9402), (2, 9403), (98, 9499)):
+            with self.subTest(distance=distance):
+                self.assertEqual(ci.nightly_version_code(9400, distance), expected)
+        for distance in (99, 100, -1):
+            with self.subTest(distance=distance), self.assertRaises(ValueError):
+                ci.nightly_version_code(9400, distance)
+
     def test_missing_each_secret_fails(self):
         for name in ci.SIGNING_NAMES:
             with self.subTest(name=name), self.assertRaises(ValueError) as error:

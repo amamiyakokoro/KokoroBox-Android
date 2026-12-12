@@ -50,6 +50,13 @@ def sdk_platform(compile_sdk):
     return f"{major}.{minor}" if minor or major >= 37 else str(major)
 
 
+def nightly_version_code(base_code, distance):
+    # The release commit itself produces the first nightly. The next release owns +100.
+    if not 0 <= distance < 99:
+        raise ValueError("Nightly commit distance must be 0–98. Bump the release version first.")
+    return base_code + distance + 1
+
+
 def metadata(tag):
     validate_tag(tag)
     config = properties("gradle.properties")
@@ -305,6 +312,9 @@ def main():
         metadata(os.environ["RELEASE_TAG"])
     elif command == "sdk-platform":
         print(sdk_platform(properties("gradle.properties")["android.compileSdk"]))
+    elif command == "nightly-version-code":
+        base_code = int(properties("gradle.properties")["project.version.code"])
+        print(nightly_version_code(base_code, int(sys.argv[2])))
     elif command == "release-notes":
         release_notes(os.environ["RELEASE_TAG"], os.environ["GITHUB_REPOSITORY"],
                       os.environ.get("RELEASE_NOTES_FILE", "publish/RELEASE_NOTES.md"))
