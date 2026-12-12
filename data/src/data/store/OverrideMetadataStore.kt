@@ -33,6 +33,42 @@ class OverrideMetadataStore(filesDir: File) {
         next
     }
 
+    /** Publish the index last. Keep existing files on disk until every replacement succeeds. */
+    internal fun restore(files: Map<File, String>, entries: Map<String, OverrideMetadata>) = synchronized(lock) {
+        val originals = linkedMapOf<File, File?>()
+        try {
+            update { current ->
+                for ((file, content) in files) {
+                    val backup = if (file.exists()) {
+                        check(file.isFile) { "Invalid override destination" }
+                        val copy = File.createTempFile("restore-", ".bak", file.parentFile)
+                        try {
+                            file.copyTo(copy, overwrite = true)
+                        } catch (failure: Throwable) {
+                            copy.delete()
+                            throw failure
+                        }
+                    } else null
+                    originals[file] = backup
+                    file.writeOverrideAtomically(content)
+                }
+                current.copy(configs = current.configs + entries)
+            }
+        } catch (failure: Throwable) {
+            for ((file, backup) in originals) {
+                runCatching {
+                    if (backup == null) {
+                        Files.deleteIfExists(file.toPath())
+                    } else {
+                        Files.move(backup.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                    }
+                }.onFailure(failure::addSuppressed)
+            }
+            throw failure
+        }
+        originals.values.filterNotNull().forEach { it.delete() }
+    }
+
     private fun readLocked(migrate: Boolean): MetadataIndex {
         if (!file.exists()) {
             bindings.value = emptyMap()

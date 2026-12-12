@@ -289,56 +289,38 @@ class OverrideConfigStore internal constructor(
     }
 
     suspend fun importUserConfigBackup(entries: List<OverrideConfigBackupEntry>) = withContext(Dispatchers.IO) {
-        if (entries.isEmpty()) return@withContext
-        // Validate the entire backup before writing any config or metadata.
-        val destinations = entries.associate { entry ->
-            require(entry.id.matches(Regex("[A-Za-z0-9_-]+"))) { "Invalid override config ID" }
-            val destination = configsDir.resolve("${entry.id}.json").canonicalFile
-            require(destination.parentFile == configsDir.canonicalFile) { "Invalid override config path" }
-            entry.id to destination
-        }
-        configsDir.mkdirs()
-        val metadataIndex = loadMetadataIndex()
-        val updatedConfigs = metadataIndex.configs.toMutableMap()
-        val userConfigsById = _configsFlow.value
-            .filterNot(OverrideConfig::isSystem)
-            .associateBy(OverrideConfig::id)
-            .toMutableMap()
+        prepareUserConfigBackup(entries).invoke()
+    }
 
-        entries.forEach { entry ->
-            if (entry.id.isBlank() || isSystemPreset(entry.id) || isReservedInternalConfig(entry.id)) return@forEach
-            val decodedConfig = runCatching {
-                json.decodeFromString(ConfigurationOverride.serializer(), entry.content)
-            }.getOrNull() ?: return@forEach
-            val configContent = encodeConfigContent(decodedConfig)
-            destinations.getValue(entry.id).writeText(configContent)
-            val metadata = OverrideMetadata(
+    /** Validate and encode every entry before the settings controller starts applying changes. */
+    internal suspend fun prepareUserConfigBackup(entries: List<OverrideConfigBackupEntry>): () -> Unit {
+        val files = linkedMapOf<File, String>()
+        val metadata = mutableMapOf<String, OverrideMetadata>()
+        for (entry in entries) {
+            require(entry.id.matches(Regex("[A-Za-z0-9_-]+"))) { "Invalid override config ID" }
+            if (isSystemPreset(entry.id) || isReservedInternalConfig(entry.id)) continue
+            val destination = getConfigFilePath(entry.id)
+            require(destination.canonicalFile == configsDir.canonicalFile.resolve(destination.name)) {
+                "Invalid override config path"
+            }
+            require(entry.id !in metadata) { "Duplicate override config ID" }
+            val config = json.decodeFromString(ConfigurationOverride.serializer(), entry.content)
+            files[destination] = encodeConfigContent(config)
+            metadata[entry.id] = OverrideMetadata(
                 id = entry.id,
                 name = entry.name.ifBlank { entry.id },
                 description = entry.description,
-                isSystem = false,
                 createdAt = entry.createdAt,
                 updatedAt = entry.updatedAt,
                 sortOrder = entry.sortOrder,
             )
-            updatedConfigs[entry.id] = metadata
-            userConfigsById[entry.id] = OverrideConfig(
-                id = entry.id,
-                name = metadata.name,
-                description = metadata.description,
-                config = decodedConfig,
-                isSystem = false,
-                createdAt = metadata.createdAt,
-                updatedAt = metadata.updatedAt,
-            )
         }
-
-        val updatedIndex = metadataIndex.copy(configs = updatedConfigs).normalizeUserSortOrders()
-        saveMetadataIndex(updatedIndex)
-        updateConfigsFlowSnapshot(
-            metadataIndex = updatedIndex,
-            userConfigsById = userConfigsById,
-        )
+        if (files.isEmpty()) return {}
+        val systemPresets = getSystemPresets()
+        return {
+            metadataStore.restore(files, metadata)
+            _configsFlow.value = systemPresets + loadUserConfigs()
+        }
     }
 
     fun getConfigFilePath(id: String): File = configsDir.resolve("$id.json")

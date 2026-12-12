@@ -45,6 +45,8 @@ import com.amamiyakokoro.box.data.model.ProxySortMode
 import com.amamiyakokoro.box.data.model.ThemeMode
 import com.amamiyakokoro.box.data.model.TunStack
 import com.amamiyakokoro.box.data.store.AppSettingsStore
+import com.amamiyakokoro.box.data.store.DEFAULT_HEALTH_CHECK_CONCURRENCY
+import com.amamiyakokoro.box.data.store.SUPPORTED_HEALTH_CHECK_CONCURRENCY
 import com.amamiyakokoro.box.data.store.LinkOpenMode
 import com.amamiyakokoro.box.data.store.NetworkSettingsStore
 import com.amamiyakokoro.box.data.store.ProfileLink
@@ -121,19 +123,23 @@ class UserSettingsBackupController(
             SizeLimitedInputStream(input, MAX_BACKUP_BYTES, "Backup"),
         )
         require(backup.format == BACKUP_FORMAT) { "Unsupported backup format" }
-        require(backup.version <= BACKUP_VERSION) { "Unsupported backup version" }
-        // Check the embedded asset before changing any settings.
+        require(backup.version in 1..BACKUP_VERSION) { "Unsupported backup version" }
+        val stores = decodeBackupStores(backup.stores, json)
         val wallpaperBytes = decodeWallpaper(backup.assets)
-
-        backup.stores["app"]?.jsonObject?.let(::importAppSettings)
-        backup.stores["feature"]?.jsonObject?.let(::importFeatureSettings)
-        backup.stores["network"]?.jsonObject?.let(::importNetworkSettings)
-        backup.stores["profileLinks"]?.jsonObject?.let(::importProfileLinks)
-        backup.stores["proxyDisplay"]?.jsonObject?.let(::importProxyDisplaySettings)
-        backup.stores["overrideConfigs"]?.jsonObject?.let { obj -> importOverrideConfigs(obj) }
-        wallpaperBytes?.let {
-            val restoredUri = acgWallpaperStorage.saveBackupBytes(it)
-            appSettingsStore.acgWallpaperUri.set(restoredUri)
+        val plan = BackupRestorePlan()
+        stores.app?.let { plan.importAppSettings(it, wallpaperBytes != null) }
+        stores.feature?.let { plan.importFeatureSettings(it) }
+        stores.network?.let { plan.importNetworkSettings(it) }
+        stores.profileLinks?.let { plan.importProfileLinks(it) }
+        stores.proxyDisplay?.let { plan.importProxyDisplaySettings(it) }
+        val commitOverrides = overrideConfigStore.prepareUserConfigBackup(stores.overrideConfigs)
+        if (wallpaperBytes == null) {
+            plan.commit(commitOverrides)
+        } else {
+            acgWallpaperStorage.restoreBackupBytes(wallpaperBytes) { uri ->
+                plan.set(appSettingsStore.acgWallpaperUri, uri)
+                plan.commit(commitOverrides)
+            }
         }
     }
 
@@ -152,7 +158,9 @@ class UserSettingsBackupController(
 
     private fun decodeWallpaper(assets: JsonObject): ByteArray? {
         val wallpaperObject = assets["acgWallpaper"]?.jsonObject ?: return null
-        val encodedData = wallpaperObject.string("data") ?: return null
+        require((wallpaperObject.string("encoding") ?: "base64") == "base64") { "Unsupported wallpaper encoding" }
+        val encodedData = requireNotNull(wallpaperObject.string("data")) { "Missing wallpaper data" }
+        require(encodedData.isNotBlank()) { "Empty wallpaper data" }
         val maxBytes = AcgWallpaperStorage.MAX_BACKUP_WALLPAPER_BYTES
         require(encodedData.length <= ((maxBytes + 2) / 3) * 4) { "Backup wallpaper exceeds the 8 MiB limit" }
         return Base64.decode(encodedData, Base64.DEFAULT).also {
@@ -193,52 +201,50 @@ class UserSettingsBackupController(
         put("customUserAgent", appSettingsStore.customUserAgent.value)
     }
 
-    private fun importAppSettings(obj: JsonObject) {
-        obj.enumValue<ThemeMode>("themeMode")?.let(appSettingsStore.themeMode::set)
-        obj.enumValue<AppLanguage>("appLanguage")?.let(appSettingsStore.appLanguage::set)
-        obj.enumValue<AppColorTheme>("colorTheme")?.let(appSettingsStore.colorTheme::set)
-        obj.enumValue<MonetStyle>("monetStyle")?.let(appSettingsStore.monetStyle::set)
-        obj.enumValue<MonetContrast>("monetContrast")?.let(appSettingsStore.monetContrast::set)
-        obj.float("monetColorIntensity")?.let(appSettingsStore.monetColorIntensity::set)
-        obj.long("themeAccentColorArgb")?.let(appSettingsStore.themeAccentColorArgb::set)
-        obj.long("acgWallpaperSeedColorArgb")?.let(appSettingsStore.acgWallpaperSeedColorArgb::set)
-        obj.bool("invertOnPrimaryColors")?.let(appSettingsStore.invertOnPrimaryColors::set)
-        obj.bool("automaticRestart")?.let(appSettingsStore.automaticRestart::set)
-        obj.bool("autoUpdateCurrentProfileOnStart")?.let(appSettingsStore.autoUpdateCurrentProfileOnStart::set)
-        obj.bool("automaticUpdateCheckEnabled")?.let(appSettingsStore.automaticUpdateCheckEnabled::set)
-        obj.enumValue<AppUpdateChannel>("appUpdateChannel")?.let(appSettingsStore.appUpdateChannel::set)
-        obj.bool("hideAppIcon")?.let(appSettingsStore.hideAppIcon::set)
-        obj.bool("excludeFromRecents")?.let(appSettingsStore.excludeFromRecents::set)
-        obj.bool("showTrafficNotification")?.let(appSettingsStore.showTrafficNotification::set)
-        obj.bool("bottomBarAutoHide")?.let(appSettingsStore.bottomBarAutoHide::set)
-        obj.bool("bottomBarUseLegacyStyle")?.let(appSettingsStore.bottomBarUseLegacyStyle::set)
-        obj.bool("acgMainUiEnabled")?.let(appSettingsStore.acgMainUiEnabled::set)
-        obj.string("acgWallpaperUri")?.let(appSettingsStore.acgWallpaperUri::set)
-        obj.float("acgWallpaperZoom")?.let(appSettingsStore.acgWallpaperZoom::set)
-        obj.float("acgWallpaperBiasX")?.let(appSettingsStore.acgWallpaperBiasX::set)
-        obj.float("acgWallpaperBiasY")?.let(appSettingsStore.acgWallpaperBiasY::set)
-        obj.bool("acgSidebarExpanded")?.let(appSettingsStore.acgSidebarExpanded::set)
-        obj.float("pageScale")?.let(appSettingsStore.pageScale::set)
-        obj.bool("singleNodeTest")?.let(appSettingsStore.singleNodeTest::set)
+    private fun BackupRestorePlan.importAppSettings(obj: JsonObject, hasWallpaper: Boolean) {
+        set(appSettingsStore.themeMode, obj.enumValue<ThemeMode>("themeMode"))
+        set(appSettingsStore.appLanguage, obj.enumValue<AppLanguage>("appLanguage"))
+        set(appSettingsStore.colorTheme, obj.enumValue<AppColorTheme>("colorTheme"))
+        set(appSettingsStore.monetStyle, obj.enumValue<MonetStyle>("monetStyle"))
+        set(appSettingsStore.monetContrast, obj.enumValue<MonetContrast>("monetContrast"))
+        set(appSettingsStore.monetColorIntensity, obj.float("monetColorIntensity"))
+        set(appSettingsStore.themeAccentColorArgb, obj.long("themeAccentColorArgb"))
+        set(appSettingsStore.acgWallpaperSeedColorArgb, obj.long("acgWallpaperSeedColorArgb"))
+        set(appSettingsStore.invertOnPrimaryColors, obj.bool("invertOnPrimaryColors"))
+        set(appSettingsStore.automaticRestart, obj.bool("automaticRestart"))
+        set(appSettingsStore.autoUpdateCurrentProfileOnStart, obj.bool("autoUpdateCurrentProfileOnStart"))
+        set(appSettingsStore.automaticUpdateCheckEnabled, obj.bool("automaticUpdateCheckEnabled"))
+        set(appSettingsStore.appUpdateChannel, obj.enumValue<AppUpdateChannel>("appUpdateChannel"))
+        set(appSettingsStore.hideAppIcon, obj.bool("hideAppIcon"))
+        set(appSettingsStore.excludeFromRecents, obj.bool("excludeFromRecents"))
+        set(appSettingsStore.showTrafficNotification, obj.bool("showTrafficNotification"))
+        set(appSettingsStore.bottomBarAutoHide, obj.bool("bottomBarAutoHide"))
+        set(appSettingsStore.bottomBarUseLegacyStyle, obj.bool("bottomBarUseLegacyStyle"))
+        set(appSettingsStore.acgMainUiEnabled, obj.bool("acgMainUiEnabled"))
+        if (!hasWallpaper) set(appSettingsStore.acgWallpaperUri, obj.string("acgWallpaperUri"))
+        set(appSettingsStore.acgWallpaperZoom, obj.float("acgWallpaperZoom"))
+        set(appSettingsStore.acgWallpaperBiasX, obj.float("acgWallpaperBiasX"))
+        set(appSettingsStore.acgWallpaperBiasY, obj.float("acgWallpaperBiasY"))
+        set(appSettingsStore.acgSidebarExpanded, obj.bool("acgSidebarExpanded"))
+        set(appSettingsStore.pageScale, obj.float("pageScale"))
+        set(appSettingsStore.singleNodeTest, obj.bool("singleNodeTest"))
         obj.int("healthCheckConcurrency")?.let { concurrency ->
-            appSettingsStore.healthCheckConcurrency.set(
-                when (concurrency) {
-                    16, 24, 32 -> concurrency
-                    else -> 8
-                },
+            set(
+                appSettingsStore.healthCheckConcurrency,
+                concurrency.takeIf { it in SUPPORTED_HEALTH_CHECK_CONCURRENCY } ?: DEFAULT_HEALTH_CHECK_CONCURRENCY,
             )
         }
-        obj.bool("screenshotProtectionEnabled")?.let(appSettingsStore.screenshotProtectionEnabled::set)
-        obj.bool("biometricUnlockEnabled")?.let(appSettingsStore.biometricUnlockEnabled::set)
-        obj.string("customUserAgent")?.let(appSettingsStore.customUserAgent::set)
+        set(appSettingsStore.screenshotProtectionEnabled, obj.bool("screenshotProtectionEnabled"))
+        set(appSettingsStore.biometricUnlockEnabled, obj.bool("biometricUnlockEnabled"))
+        set(appSettingsStore.customUserAgent, obj.string("customUserAgent"))
     }
 
     private fun exportFeatureSettings(): JsonObject = buildJsonObject {
         put("exitUiWhenBackground", appSettingsStore.exitUiWhenBackground.value)
     }
 
-    private fun importFeatureSettings(obj: JsonObject) {
-        obj.bool("exitUiWhenBackground")?.let(appSettingsStore.exitUiWhenBackground::set)
+    private fun BackupRestorePlan.importFeatureSettings(obj: JsonObject) {
+        set(appSettingsStore.exitUiWhenBackground, obj.bool("exitUiWhenBackground"))
     }
 
     private fun exportNetworkSettings(): JsonObject = buildJsonObject {
@@ -266,34 +272,45 @@ class UserSettingsBackupController(
         put("accessControlPackages", networkSettingsStore.accessControlPackages.value.sorted().toStringJsonArray())
     }
 
-    private fun importNetworkSettings(obj: JsonObject) {
-        obj.enumValue<ProxyMode>("proxyMode")?.let(networkSettingsStore.proxyMode::set)
-        obj.bool("bypassPrivateNetwork")?.let(networkSettingsStore.bypassPrivateNetwork::set)
-        obj.bool("dnsHijack")?.let(networkSettingsStore.dnsHijack::set)
+    private fun BackupRestorePlan.importNetworkSettings(obj: JsonObject) {
+        set(networkSettingsStore.proxyMode, obj.enumValue<ProxyMode>("proxyMode"))
+        set(networkSettingsStore.bypassPrivateNetwork, obj.bool("bypassPrivateNetwork"))
+        set(networkSettingsStore.dnsHijack, obj.bool("dnsHijack"))
         val antiPollutionDns = obj.bool("antiPollutionDns")
         val overseasDns = obj.bool("overseasDns")
         if (antiPollutionDns != null || overseasDns != null) {
-            networkSettingsStore.selectDnsPreset(
-                DnsPresetMode.fromFlags(antiPollutionDns == true, overseasDns == true),
+            fun currentPreset() = DnsPresetMode.fromFlags(
+                networkSettingsStore.antiPollutionDns.value,
+                networkSettingsStore.overseasDns.value,
             )
+            change(currentPreset(), DnsPresetMode.fromFlags(antiPollutionDns == true, overseasDns == true)) {
+                networkSettingsStore.selectDnsPreset(it)
+                check(currentPreset() == it) { "Unable to restore DNS preset" }
+            }
         }
-        obj.bool("allowBypass")?.let(networkSettingsStore.allowBypass::set)
-        obj.bool("enableIPv6")?.let(networkSettingsStore.enableIPv6::set)
-        obj.bool("systemProxy")?.let(networkSettingsStore.systemProxy::set)
-        obj.enumValue<TunStack>("tunStack")?.let(networkSettingsStore.tunStack::set)
-        obj.stringList("tunRouteExcludeAddress")?.let(networkSettingsStore.tunRouteExcludeAddress::set)
-        obj.string("rootTunIfName")?.let(networkSettingsStore.rootTunIfName::set)
-        obj.int("rootTunMtu")?.let(networkSettingsStore.rootTunMtu::set)
-        obj.bool("rootTunAutoRoute")?.let(networkSettingsStore.rootTunAutoRoute::set)
-        obj.bool("rootTunStrictRoute")?.let(networkSettingsStore.rootTunStrictRoute::set)
-        obj.bool("rootTunAutoRedirect")?.let(networkSettingsStore.rootTunAutoRedirect::set)
-        obj.intList("rootTunIncludeAndroidUser")?.let(networkSettingsStore.rootTunIncludeAndroidUser::set)
-        obj.stringList("rootTunRouteExcludeAddress")?.let(networkSettingsStore.rootTunRouteExcludeAddress::set)
-        obj.enumValue<RootTunDnsMode>("rootTunDnsMode")?.let(networkSettingsStore.rootTunDnsMode::set)
-        obj.string("rootTunFakeIpRange")?.let(networkSettingsStore.rootTunFakeIpRange::set)
-        obj.string("rootTunFakeIpRange6")?.let(networkSettingsStore.rootTunFakeIpRange6::set)
-        obj.enumValue<AccessControlMode>("accessControlMode")?.let(networkSettingsStore.accessControlMode::set)
-        obj.stringList("accessControlPackages")?.toSet()?.let(networkSettingsStore.accessControlPackages::set)
+        set(networkSettingsStore.allowBypass, obj.bool("allowBypass"))
+        set(networkSettingsStore.enableIPv6, obj.bool("enableIPv6"))
+        set(networkSettingsStore.systemProxy, obj.bool("systemProxy"))
+        set(networkSettingsStore.tunStack, obj.enumValue<TunStack>("tunStack"))
+        set(networkSettingsStore.tunRouteExcludeAddress, obj.stringList("tunRouteExcludeAddress"))
+        set(networkSettingsStore.rootTunIfName, obj.string("rootTunIfName"))
+        set(networkSettingsStore.rootTunMtu, obj.int("rootTunMtu"))
+        val routing = networkSettingsStore.rootTunAutoRoute.value to networkSettingsStore.rootTunAutoRedirect.value
+        val autoRoute = obj.bool("rootTunAutoRoute") ?: routing.first
+        val autoRedirect = obj.bool("rootTunAutoRedirect") ?: routing.second
+        change(routing, autoRoute to (autoRoute && autoRedirect)) { (route, redirect) ->
+            networkSettingsStore.setRootTunRouting(route, redirect)
+            check(networkSettingsStore.rootTunAutoRoute.value == route &&
+                networkSettingsStore.rootTunAutoRedirect.value == redirect) { "Unable to restore Root TUN routing" }
+        }
+        set(networkSettingsStore.rootTunStrictRoute, obj.bool("rootTunStrictRoute"))
+        set(networkSettingsStore.rootTunIncludeAndroidUser, obj.intList("rootTunIncludeAndroidUser"))
+        set(networkSettingsStore.rootTunRouteExcludeAddress, obj.stringList("rootTunRouteExcludeAddress"))
+        set(networkSettingsStore.rootTunDnsMode, obj.enumValue<RootTunDnsMode>("rootTunDnsMode"))
+        set(networkSettingsStore.rootTunFakeIpRange, obj.string("rootTunFakeIpRange"))
+        set(networkSettingsStore.rootTunFakeIpRange6, obj.string("rootTunFakeIpRange6"))
+        set(networkSettingsStore.accessControlMode, obj.enumValue<AccessControlMode>("accessControlMode"))
+        set(networkSettingsStore.accessControlPackages, obj.stringList("accessControlPackages")?.toSet())
     }
 
     private fun exportProfileLinks(): JsonObject = buildJsonObject {
@@ -302,14 +319,10 @@ class UserSettingsBackupController(
         put("defaultLinkId", profileLinksStore.defaultLinkId.value)
     }
 
-    private fun importProfileLinks(obj: JsonObject) {
-        obj.enumValue<LinkOpenMode>("linkOpenMode")?.let(profileLinksStore.linkOpenMode::set)
-        obj["links"]?.let { element ->
-            runCatching {
-                json.decodeFromJsonElement(ListSerializer(ProfileLink.serializer()), element)
-            }.getOrNull()?.let(profileLinksStore.links::set)
-        }
-        obj.string("defaultLinkId")?.let(profileLinksStore.defaultLinkId::set)
+    private fun BackupRestorePlan.importProfileLinks(obj: BackupProfileLinks) {
+        set(profileLinksStore.linkOpenMode, obj.linkOpenMode)
+        set(profileLinksStore.links, obj.links)
+        set(profileLinksStore.defaultLinkId, obj.defaultLinkId)
     }
 
     private suspend fun exportOverrideConfigs(): JsonObject = buildJsonObject {
@@ -322,15 +335,6 @@ class UserSettingsBackupController(
         )
     }
 
-    private suspend fun importOverrideConfigs(obj: JsonObject) {
-        val entries = obj["configs"]?.let { element ->
-            runCatching {
-                json.decodeFromJsonElement(ListSerializer(OverrideConfigBackupEntry.serializer()), element)
-            }.getOrNull()
-        } ?: return
-        overrideConfigStore.importUserConfigBackup(entries)
-    }
-
     private fun exportProxyDisplaySettings(): JsonObject = buildJsonObject {
         put("sortMode", proxyDisplaySettingsStore.sortMode.value.name)
         put("displayMode", proxyDisplaySettingsStore.displayMode.value.name)
@@ -341,36 +345,91 @@ class UserSettingsBackupController(
         put("sheetHeightFraction", proxyDisplaySettingsStore.sheetHeightFraction.value)
     }
 
-    private fun importProxyDisplaySettings(obj: JsonObject) {
-        obj.enumValue<ProxySortMode>("sortMode")?.let(proxyDisplaySettingsStore.sortMode::set)
-        obj.enumValue<ProxyDisplayMode>("displayMode")?.let(proxyDisplaySettingsStore.displayMode::set)
-        obj.enumValue<TunnelState.Mode>("proxyMode")?.let(proxyDisplaySettingsStore.proxyMode::set)
-        obj.string("ruleProfileUuid")?.let { proxyDisplaySettingsStore.ruleProfileUuid = it }
-        obj.string("globalProfileUuid")?.let { proxyDisplaySettingsStore.globalProfileUuid = it }
-        obj.string("directProfileUuid")?.let { proxyDisplaySettingsStore.directProfileUuid = it }
-        obj.float("sheetHeightFraction")?.let(proxyDisplaySettingsStore.sheetHeightFraction::set)
+    private fun BackupRestorePlan.importProxyDisplaySettings(obj: JsonObject) {
+        set(proxyDisplaySettingsStore.sortMode, obj.enumValue<ProxySortMode>("sortMode"))
+        set(proxyDisplaySettingsStore.displayMode, obj.enumValue<ProxyDisplayMode>("displayMode"))
+        set(proxyDisplaySettingsStore.proxyMode, obj.enumValue<TunnelState.Mode>("proxyMode"))
+        obj.string("ruleProfileUuid")?.let { value ->
+            change(proxyDisplaySettingsStore.ruleProfileUuid, value) {
+                proxyDisplaySettingsStore.ruleProfileUuid = it
+                check(proxyDisplaySettingsStore.ruleProfileUuid == it)
+            }
+        }
+        obj.string("globalProfileUuid")?.let { value ->
+            change(proxyDisplaySettingsStore.globalProfileUuid, value) {
+                proxyDisplaySettingsStore.globalProfileUuid = it
+                check(proxyDisplaySettingsStore.globalProfileUuid == it)
+            }
+        }
+        obj.string("directProfileUuid")?.let { value ->
+            change(proxyDisplaySettingsStore.directProfileUuid, value) {
+                proxyDisplaySettingsStore.directProfileUuid = it
+                check(proxyDisplaySettingsStore.directProfileUuid == it)
+            }
+        }
+        set(proxyDisplaySettingsStore.sheetHeightFraction, obj.float("sheetHeightFraction"))
     }
 
     private fun List<String>.toStringJsonArray(): JsonArray = JsonArray(map(::JsonPrimitive))
     private fun List<Int>.toIntJsonArray(): JsonArray = JsonArray(map(::JsonPrimitive))
 
-    private fun JsonObject.string(key: String): String? = this[key]?.jsonPrimitive?.content
-    private fun JsonObject.bool(key: String): Boolean? = this[key]?.jsonPrimitive?.booleanOrNull
-    private fun JsonObject.int(key: String): Int? = this[key]?.jsonPrimitive?.intOrNull
-    private fun JsonObject.long(key: String): Long? = this[key]?.jsonPrimitive?.longOrNull
-    private fun JsonObject.float(key: String): Float? = this[key]?.jsonPrimitive?.floatOrNull
+    private fun JsonObject.string(key: String) = this[key]?.jsonPrimitive?.let {
+        require(it.isString) { "Invalid string for $key" }
+        it.content
+    }
 
-    private inline fun <reified T : Enum<T>> JsonObject.enumValue(key: String): T? {
-        return string(key)?.let { name ->
-            runCatching { enumValueOf<T>(name) }.getOrNull()
+    private inline fun <T> JsonObject.numberOrBoolean(key: String, read: (JsonPrimitive) -> T?): T? =
+        this[key]?.jsonPrimitive?.let {
+            require(!it.isString) { "Invalid value for $key" }
+            requireNotNull(read(it)) { "Invalid value for $key" }
         }
+
+    private fun JsonObject.bool(key: String) = numberOrBoolean(key) { it.booleanOrNull }
+    private fun JsonObject.int(key: String) = numberOrBoolean(key) { it.intOrNull }
+    private fun JsonObject.long(key: String) = numberOrBoolean(key) { it.longOrNull }
+    private fun JsonObject.float(key: String) = numberOrBoolean(key) { it.floatOrNull?.takeIf(Float::isFinite) }
+
+    private inline fun <reified T : Enum<T>> JsonObject.enumValue(key: String): T? =
+        string(key)?.let { enumValueOf<T>(it) }
+
+    private fun JsonObject.stringList(key: String) = this[key]?.jsonArray?.map {
+        require(it.jsonPrimitive.isString) { "Invalid string in $key" }
+        it.jsonPrimitive.content
     }
 
-    private fun JsonObject.stringList(key: String): List<String>? {
-        return this[key]?.jsonArray?.mapNotNull { element -> element.jsonPrimitive.content }
-    }
-
-    private fun JsonObject.intList(key: String): List<Int>? {
-        return this[key]?.jsonArray?.mapNotNull { element -> element.jsonPrimitive.intOrNull }
+    private fun JsonObject.intList(key: String) = this[key]?.jsonArray?.map {
+        require(!it.jsonPrimitive.isString) { "Invalid integer in $key" }
+        requireNotNull(it.jsonPrimitive.intOrNull) { "Invalid integer in $key" }
     }
 }
+
+@Serializable
+internal data class BackupProfileLinks(
+    val linkOpenMode: LinkOpenMode? = null,
+    val links: List<ProfileLink>? = null,
+    val defaultLinkId: String? = null,
+)
+
+internal data class BackupStores(
+    val app: JsonObject?,
+    val feature: JsonObject?,
+    val network: JsonObject?,
+    val profileLinks: BackupProfileLinks?,
+    val proxyDisplay: JsonObject?,
+    val overrideConfigs: List<OverrideConfigBackupEntry>,
+)
+
+internal fun decodeBackupStores(stores: JsonObject, json: Json): BackupStores = BackupStores(
+    app = stores["app"]?.jsonObject,
+    feature = stores["feature"]?.jsonObject,
+    network = stores["network"]?.jsonObject,
+    profileLinks = stores["profileLinks"]?.jsonObject?.let { section ->
+        val links = json.decodeFromJsonElement(BackupProfileLinks.serializer(), section)
+        require("links" !in section || links.links != null) { "Invalid profile link list" }
+        links
+    },
+    proxyDisplay = stores["proxyDisplay"]?.jsonObject,
+    overrideConfigs = stores["overrideConfigs"]?.jsonObject?.let {
+        json.decodeFromJsonElement(ListSerializer(OverrideConfigBackupEntry.serializer()), it.getValue("configs"))
+    }.orEmpty(),
+)

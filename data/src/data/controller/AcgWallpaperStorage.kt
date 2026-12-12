@@ -53,17 +53,18 @@ class AcgWallpaperStorage(
         return Uri.fromFile(targetFile).toString()
     }
 
-    fun saveBackupBytes(bytes: ByteArray): String {
+    internal fun restoreBackupBytes(bytes: ByteArray, commit: (String) -> Unit) {
         wallpaperDir.mkdirs()
-        val targetFile = newWallpaperFile()
-        val tempFile = File(wallpaperDir, "${targetFile.name}.tmp")
-        tempFile.writeBytes(bytes)
-        if (targetFile.exists()) {
-            targetFile.delete()
+        val target = newWallpaperFile()
+        try {
+            target.writeBytes(bytes)
+            commit(Uri.fromFile(target).toString())
+        } catch (failure: Throwable) {
+            target.delete()
+            throw failure
         }
-        check(tempFile.renameTo(targetFile)) { "Unable to restore ACG wallpaper" }
-        clearExcept(targetFile)
-        return Uri.fromFile(targetFile).toString()
+        // The previous wallpaper is still needed if any preference or override fails.
+        clearExcept(target)
     }
 
     fun readBytes(wallpaperUri: String): ByteArray? {
