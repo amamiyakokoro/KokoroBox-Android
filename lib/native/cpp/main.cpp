@@ -157,8 +157,8 @@ Java_com_amamiyakokoro_box_core_bridge_Bridge_nativeNotifyTimeZoneChanged(JNIEnv
     notifyTimeZoneChanged(_name, offset);
 }
 
-JNIEXPORT void JNICALL
-Java_com_amamiyakokoro_box_core_bridge_Bridge_nativeStartTun(JNIEnv *env, jobject thiz,
+JNIEXPORT jstring JNICALL
+Java_com_amamiyakokoro_box_core_bridge_Bridge_nativeStartTunWithError(JNIEnv *env, jobject thiz,
                                                               jint fd,
                                                               jstring stack,
                                                               jstring gateway,
@@ -173,7 +173,8 @@ Java_com_amamiyakokoro_box_core_bridge_Bridge_nativeStartTun(JNIEnv *env, jobjec
     scoped_string _dns = get_string(dns);
     jobject _interface = new_global(cb);
 
-    startTun(fd, _stack, _gateway, _portal, _dns, _interface);
+    scoped_string error = startTunWithError(fd, _stack, _gateway, _portal, _dns, _interface);
+    return error == NULL ? NULL : new_string(error);
 }
 
 JNIEXPORT void JNICALL

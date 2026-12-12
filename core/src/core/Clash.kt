@@ -156,7 +156,7 @@ object Clash {
         markSocket: (Int) -> Boolean,
         querySocketOwner: (protocol: Int, source: InetSocketAddress, target: InetSocketAddress) -> String,
     ) {
-        Bridge.nativeStartTun(
+        val failure = Bridge.nativeStartTunWithError(
             fd, stack, gateway, portal, dns,
             object : TunInterface {
                 override fun markSocket(fd: Int) {
@@ -172,6 +172,7 @@ object Clash {
                 }
             },
         )
+        check(failure == null) { "Failed to start VPN TUN: $failure" }
     }
 
     fun stopTun() {

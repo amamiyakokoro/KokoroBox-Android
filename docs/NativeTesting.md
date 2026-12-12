@@ -15,7 +15,7 @@ Run these on Linux after syncing the configured Mihomo source:
 ```sh
 python3 scripts/ci-release.py sync-kernel
 cd lib/native/go
-go test -race -tags=foss,with_gvisor,cmfa ./native/config ./native/tunnel
+go test -race -tags=foss,with_gvisor,cmfa ./native/config ./native/tunnel ./native/tun
 ```
 
 The Verify workflow runs both suites before building the Android native runtime.

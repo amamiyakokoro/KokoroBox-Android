@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"syscall"
 
 	C "github.com/metacubex/mihomo/constant"
 	LC "github.com/metacubex/mihomo/listener/config"
@@ -15,6 +16,8 @@ import (
 )
 
 func Start(fd int, stack, gateway, portal, dns string) (io.Closer, error) {
+	// Android detached this descriptor. Close it on validation failures only.
+	// Once sing-tun has adopted it, the listener also closes it on stack errors.
 	log.Debugln("TUN: fd = %d, stack = %s, gateway = %s, portal = %s, dns = %s", fd, stack, gateway, portal, dns)
 
 	tunStack, ok := C.StackTypeMapping[strings.ToLower(stack)]
@@ -31,6 +34,7 @@ func Start(fd int, stack, gateway, portal, dns string) (io.Closer, error) {
 		}
 		prefix, err := netip.ParsePrefix(gatewayStr)
 		if err != nil {
+			_ = syscall.Close(fd)
 			log.Errorln("TUN: %v", err)
 			return nil, err
 		}
@@ -48,7 +52,12 @@ func Start(fd int, stack, gateway, portal, dns string) (io.Closer, error) {
 		if len(dnsStr) == 0 {
 			continue
 		}
-		dnsHijack = append(dnsHijack, net.JoinHostPort(dnsStr, "53"))
+		address := net.JoinHostPort(dnsStr, "53")
+		if _, err := netip.ParseAddrPort(address); err != nil {
+			_ = syscall.Close(fd)
+			return nil, err
+		}
+		dnsHijack = append(dnsHijack, address)
 	}
 
 	options := LC.Tun{

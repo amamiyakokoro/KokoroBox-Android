@@ -90,8 +90,8 @@ func closeCurrentTunLocked() {
 	app.ApplyTunContext(nil, nil)
 }
 
-//export startTun
-func startTun(fd C.int, stack, gateway, portal, dns C.c_string, callback unsafe.Pointer) C.int {
+//export startTunWithError
+func startTunWithError(fd C.int, stack, gateway, portal, dns C.c_string, callback unsafe.Pointer) *C.char {
 	rTunLock.Lock()
 	defer rTunLock.Unlock()
 
@@ -111,14 +111,14 @@ func startTun(fd C.int, stack, gateway, portal, dns C.c_string, callback unsafe.
 	if err != nil {
 		remote.close()
 
-		return 1
+		return C.CString(err.Error())
 	}
 
 	remote.closer = closer
 
 	rTun = remote
 
-	return 0
+	return nil
 }
 
 //export stopTun

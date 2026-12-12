@@ -48,7 +48,9 @@ object Bridge {
     external fun nativeCloseAllConnections()
     external fun nativeNotifyDnsChanged(dnsList: String)
     external fun nativeNotifyTimeZoneChanged(name: String, offset: Int)
-    external fun nativeStartTun(fd: Int, stack: String, gateway: String, portal: String, dns: String, cb: TunInterface)
+    external fun nativeStartTunWithError(
+        fd: Int, stack: String, gateway: String, portal: String, dns: String, cb: TunInterface,
+    ): String?
     external fun nativeStopTun()
     external fun nativeStartRootTun(configJson: String): String?
     external fun nativeStopRootTun()

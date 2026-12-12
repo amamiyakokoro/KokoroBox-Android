@@ -101,6 +101,7 @@ func queryGroup(name C.c_string, sortMode C.c_string) *C.char {
 //export healthCheck
 func healthCheck(completable unsafe.Pointer, name C.c_string) {
 	go func(name string) {
+		defer C.release_object(completable)
 		tunnel.HealthCheck(name)
 
 		C.complete(completable, nil)
@@ -115,6 +116,7 @@ func healthCheckAll() {
 //export healthCheckProxy
 func healthCheckProxy(completable unsafe.Pointer, proxyName C.c_string) {
 	go func(name string) {
+		defer C.release_object(completable)
 		delay := tunnel.HealthCheckProxy(name)
 
 		response := &struct {
@@ -128,6 +130,7 @@ func healthCheckProxy(completable unsafe.Pointer, proxyName C.c_string) {
 //export diagnoseConnection
 func diagnoseConnection(completable unsafe.Pointer, host C.c_string, proxyName C.c_string) {
 	go func(host, name string) {
+		defer C.release_object(completable)
 		C.complete_with_string(completable, marshalJson(tunnel.DiagnoseConnection(host, name)))
 	}(C.GoString(host), C.GoString(proxyName))
 }
