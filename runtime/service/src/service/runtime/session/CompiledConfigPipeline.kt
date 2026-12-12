@@ -37,13 +37,12 @@ import com.amamiyakokoro.box.core.model.encodeConfigurationOverride
 import com.amamiyakokoro.box.core.util.PROXY_PROVIDER_SCOPE
 import com.amamiyakokoro.box.core.util.RULE_PROVIDER_SCOPE
 import com.amamiyakokoro.box.core.util.profileProviderScopeDir
+import com.amamiyakokoro.box.data.model.ProfileBinding
+import com.amamiyakokoro.box.data.store.OverrideMetadataStore
 import com.amamiyakokoro.box.service.runtime.config.ServiceStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
 import java.io.File
 import java.security.MessageDigest
 
@@ -92,15 +91,13 @@ class CompiledConfigPipeline(
         }
 
         val overridesDir = context.filesDir.resolve("overrides")
-        val metadataFile = overridesDir.resolve("metadata.json")
-        val metadata = loadMetadataIndex(overridesDir, metadataFile, logger)
-        val metadataRaw = metadataFile.takeIf(File::exists)?.readText().orEmpty()
+        val metadata = OverrideMetadataStore(context.filesDir).readForRuntime()
 
         val binding = metadata.profileChains[profileUuid]
         val systemPresetEnabled = binding?.enabled ?: false
         logger?.invoke(
             "override resolve: profile=$profileUuid profileChain=" +
-                (binding?.let { json.encodeToString(ProfileChainPayload.serializer(), it) } ?: "<none>"),
+                (binding?.let { json.encodeToString(ProfileBinding.serializer(), it) } ?: "<none>"),
         )
 
         val userOverridePaths = mutableListOf<String>()
@@ -249,48 +246,6 @@ class CompiledConfigPipeline(
         }
     }
 
-    private fun loadMetadataIndex(
-        overridesDir: File,
-        metadataFile: File,
-        logger: ((String) -> Unit)?,
-    ): MetadataIndexPayload {
-        val metadataRaw = metadataFile.takeIf(File::exists)?.readText().orEmpty()
-        val metadata = if (metadataFile.exists()) {
-            runCatching {
-                json.decodeFromString(MetadataIndexPayload.serializer(), metadataRaw)
-            }.getOrElse {
-                logger?.invoke(
-                    "override resolve: metadata decode failed path=${metadataFile.absolutePath} " +
-                        "size=${metadataRaw.length} sha=${metadataRaw.sha256Short()}",
-                )
-                MetadataIndexPayload()
-            }
-        } else {
-            MetadataIndexPayload()
-        }
-        val sanitized = sanitizeMetadataIndex(metadata)
-        if (sanitized != metadata || metadataRaw.contains("\"enableSystemPreset\"")) {
-            overridesDir.mkdirs()
-            metadataFile.writeText(json.encodeToString(MetadataIndexPayload.serializer(), sanitized))
-            logger?.invoke(
-                "override resolve: metadata normalized path=${metadataFile.absolutePath}",
-            )
-        }
-        return sanitized
-    }
-
-    private fun sanitizeMetadataIndex(metadata: MetadataIndexPayload): MetadataIndexPayload {
-        return metadata.copy(
-            profileChains = metadata.profileChains.mapValues { (_, binding) ->
-                binding.copy(
-                    overrideIds = binding.overrideIds
-                        .filterNot(::isBuiltinPresetId)
-                        .filterNot(::isObsoleteStandaloneRoutingId),
-                )
-            },
-        )
-    }
-
     private fun resolveUserOverrideFile(overridesDir: File, overrideId: String): File? {
         val configFile = overridesDir.resolve("configs/$overrideId.json")
         return configFile.takeIf(File::exists)
@@ -354,10 +309,6 @@ class CompiledConfigPipeline(
         return isInternalRuntimeId(overrideId) || isBuiltinPresetId(overrideId)
     }
 
-    private fun isObsoleteStandaloneRoutingId(overrideId: String): Boolean {
-        return overrideId == OBSOLETE_STANDALONE_ROUTING_ID
-    }
-
     private fun describeOverrideFile(file: File, overrideId: String): String {
         val content = file.takeIf(File::exists)?.readText().orEmpty()
         return buildString {
@@ -397,18 +348,6 @@ class CompiledConfigPipeline(
         val paths: List<String>,
     )
 
-    @Serializable
-    private data class MetadataIndexPayload(
-        val configs: JsonObject = buildJsonObject {},
-        val profileChains: Map<String, ProfileChainPayload> = emptyMap(),
-    )
-
-    @Serializable
-    private data class ProfileChainPayload(
-        val enabled: Boolean = true,
-        val overrideIds: List<String> = emptyList(),
-    )
-
     private companion object {
         private const val TAG = "CompiledConfigPipeline"
         private val PATH_PATTERN = Regex("""(?m)path:\s*["']?([^"'\n]+)["']?""")
@@ -421,7 +360,6 @@ class CompiledConfigPipeline(
         const val OVERSEAS_DNS_PRESET_ID = "__overseas_dns__"
         const val OVERSEAS_DNS_PRESET_FILE_NAME = "overseas-dns.json"
         const val INTERNAL_OVERRIDE_DIR_NAME = "internal"
-        const val OBSOLETE_STANDALONE_ROUTING_ID = "__custom_routing__"
 
         val ANTI_POLLUTION_DNS_OVERRIDE = """
             {

@@ -111,7 +111,10 @@ data class MetadataIndex(
     }
 
     fun remove(id: String): MetadataIndex {
-        return copy(configs = configs - id)
+        return copy(
+            configs = configs - id,
+            profileChains = profileChains.mapValues { (_, binding) -> binding.removeOverride(id) },
+        )
     }
 
     fun sortedUserMetadata(): List<OverrideMetadata> {

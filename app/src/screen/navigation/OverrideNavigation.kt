@@ -23,6 +23,8 @@
 package com.amamiyakokoro.box.screen.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import com.amamiyakokoro.box.core.locale.R as LocaleR
 import com.amamiyakokoro.box.feature.editor.presentation.language.LanguageScope
 import com.amamiyakokoro.box.feature.editor.presentation.screen.ConfigPreviewScreen
 import com.amamiyakokoro.box.presentation.screen.*
@@ -49,6 +51,7 @@ import org.koin.compose.koinInject
 @Destination<RootGraph>
 fun OverrideScreen(navigator: DestinationsNavigator) {
     val overrideConfigViewModel: OverrideConfigViewModel = koinInject()
+    val saveFailed = stringResource(LocaleR.string.override_save_failed)
 
     OverrideListScreen(navigator = navigator, onEditConfig = { configId ->
         navigator.navigate(
@@ -63,7 +66,7 @@ fun OverrideScreen(navigator: DestinationsNavigator) {
             content = jsonContent,
             language = LanguageScope.Json,
             callback = { content ->
-                overrideConfigViewModel.saveConfigJsonContent(configId, content)
+                check(overrideConfigViewModel.saveConfigJsonContent(configId, content)) { saveFailed }
             },
         )
         navigator.navigate(OverrideConfigPreviewRouteDestination)

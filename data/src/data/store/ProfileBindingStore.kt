@@ -22,36 +22,21 @@
 
 package com.amamiyakokoro.box.data.store
 
-import android.content.Context
-import com.amamiyakokoro.box.core.model.ConfigurationOverride
-import com.amamiyakokoro.box.data.model.MetadataIndex
 import com.amamiyakokoro.box.data.model.OverrideMetadata
 import com.amamiyakokoro.box.data.model.ProfileBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import timber.log.Timber
-import java.io.File
 
-class ProfileBindingStore(
-    context: Context,
-) : ProfileBindingProvider {
-    private val metadataFile = File(context.filesDir, "overrides/metadata.json")
-
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        prettyPrint = true
-    }
-
-    private val bindingsStateFlow = MutableStateFlow<Map<String, ProfileBinding>>(emptyMap())
+class ProfileBindingStore(configStore: OverrideConfigStore) : ProfileBindingProvider {
+    private val metadataStore = configStore.metadataStore
+    private val bindingsStateFlow = metadataStore.bindings
 
     init {
-        bindingsStateFlow.value = loadBindings()
+        loadBindings()
     }
 
     override suspend fun getBinding(profileId: String): ProfileBinding? = withContext(Dispatchers.IO) {
@@ -65,15 +50,13 @@ class ProfileBindingStore(
     }
 
     override suspend fun setBinding(binding: ProfileBinding) = withContext(Dispatchers.IO) {
-        val map = loadBindings().toMutableMap()
-        map[binding.profileId] = binding
-        saveBindings(map)
+        metadataStore.update { it.upsertProfileChain(binding) }
+        Unit
     }
 
     override suspend fun removeBinding(profileId: String) = withContext(Dispatchers.IO) {
-        val map = loadBindings().toMutableMap()
-        map.remove(profileId)
-        saveBindings(map)
+        metadataStore.update { it.removeProfileChain(profileId) }
+        Unit
     }
 
     override suspend fun getAllBindings(): List<ProfileBinding> = withContext(Dispatchers.IO) {
@@ -143,8 +126,8 @@ class ProfileBindingStore(
     }
 
     suspend fun clearAll() = withContext(Dispatchers.IO) {
-        val index = loadMetadataIndex()
-        saveMetadataIndex(index.copy(profileChains = emptyMap()))
+        metadataStore.update { it.copy(profileChains = emptyMap()) }
+        Unit
     }
 
     suspend fun setOverrides(profileId: String, overrideIds: List<String>) {
@@ -164,57 +147,15 @@ class ProfileBindingStore(
 
     private fun loadBindings(): Map<String, ProfileBinding> {
         return try {
-            loadMetadataIndex().profileChains
+            metadataStore.read().profileChains
         } catch (e: Exception) {
             Timber.w(e, "Failed to load bindings from metadata.json, returning empty map")
             emptyMap()
         }
     }
 
-    private fun saveBindings(map: Map<String, ProfileBinding>) {
-        val index = loadMetadataIndex().copy(profileChains = map)
-        saveMetadataIndex(index)
-        bindingsStateFlow.value = map
-    }
-
-    private fun loadMetadataIndex(): MetadataIndex {
-        if (!metadataFile.exists()) return MetadataIndex()
-        val index = runCatching {
-            json.decodeFromString<MetadataIndex>(metadataFile.readText())
-        }.getOrElse { error ->
-            Timber.w(error, "Failed to decode override metadata index")
-            MetadataIndex()
-        }
-        val sanitized = sanitizeMetadataIndex(index)
-        if (sanitized != index) {
-            saveMetadataIndex(sanitized)
-        }
-        return sanitized
-    }
-
-    private fun saveMetadataIndex(index: MetadataIndex) {
-        metadataFile.parentFile?.mkdirs()
-        metadataFile.writeText(json.encodeToString(index))
-    }
-
-    private fun sanitizeMetadataIndex(index: MetadataIndex): MetadataIndex {
-        return index.copy(
-            profileChains = index.profileChains.mapValues { (_, binding) ->
-                binding.copy(
-                    overrideIds = binding.overrideIds
-                        .filterNot(::isBuiltinPresetOverrideId)
-                        .filterNot(::isObsoleteStandaloneRoutingId),
-                )
-            },
-        )
-    }
-
     private fun isBuiltinPresetOverrideId(overrideId: String): Boolean {
         return overrideId.startsWith(OverrideMetadata.SYSTEM_PREFIX)
-    }
-
-    private fun isObsoleteStandaloneRoutingId(overrideId: String): Boolean {
-        return overrideId == OBSOLETE_STANDALONE_ROUTING_ID
     }
 
     private fun isOverrideApplied(binding: ProfileBinding, overrideId: String): Boolean {
@@ -224,9 +165,4 @@ class ProfileBindingStore(
             binding.overrideIds.contains(overrideId)
         }
     }
-
-    private companion object {
-        const val OBSOLETE_STANDALONE_ROUTING_ID = "__custom_routing__"
-    }
-
 }

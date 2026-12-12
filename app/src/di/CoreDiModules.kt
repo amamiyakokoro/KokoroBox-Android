@@ -150,7 +150,7 @@ val appDataRuntimeModule = module {
 
     single<OverrideConfigProvider> { get<OverrideConfigStore>() }
 
-    single { ProfileBindingStore(androidContext()) }
+    single { ProfileBindingStore(get<OverrideConfigStore>()) }
     single<ProfileBindingProvider> { get<ProfileBindingStore>() }
 
     single { OverrideResolver(get(), get()) }

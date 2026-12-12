@@ -51,7 +51,7 @@ class OverrideConfigStore internal constructor(
     private val overridesDir = File(filesDir, "overrides")
     private val configsDir = File(overridesDir, "configs")
     private val obsoleteStandaloneRoutingFile = File(overridesDir, "internal/custom-routing.json")
-    private val metadataFile = File(overridesDir, "metadata.json")
+    internal val metadataStore = OverrideMetadataStore(filesDir)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -152,21 +152,19 @@ class OverrideConfigStore internal constructor(
         configsDir.mkdirs()
 
         val configFile = configsDir.resolve("${config.id}.json")
-        configFile.writeText(encodeConfigContent(config.config))
-
-        val metadataIndex = loadMetadataIndex()
-        val existingMetadata = metadataIndex.getById(config.id)
-        val metadata = OverrideMetadata(
-            id = config.id,
-            name = config.name,
-            description = config.description,
-            isSystem = false,
-            createdAt = config.createdAt,
-            updatedAt = config.updatedAt,
-            sortOrder = existingMetadata?.sortOrder ?: metadataIndex.nextUserSortOrder(),
-        )
-        val index = metadataIndex.upsert(metadata)
-        saveMetadataIndex(index)
+        val index = metadataStore.update { current ->
+            val metadata = OverrideMetadata(
+                id = config.id,
+                name = config.name,
+                description = config.description,
+                isSystem = false,
+                createdAt = config.createdAt,
+                updatedAt = config.updatedAt,
+                sortOrder = current.getById(config.id)?.sortOrder ?: current.nextUserSortOrder(),
+            )
+            configFile.writeOverrideAtomically(encodeConfigContent(config.config))
+            current.upsert(metadata)
+        }
         val userConfigsById = _configsFlow.value
             .filterNot(OverrideConfig::isSystem)
             .associateBy(OverrideConfig::id)
@@ -182,11 +180,16 @@ class OverrideConfigStore internal constructor(
         if (isSystemPreset(id)) return@withContext false
 
         val configFile = configsDir.resolve("$id.json")
-        val fileDeleted = !configFile.exists() || configFile.delete()
-        val metadataExists = loadMetadataIndex().getById(id) != null
-        if (fileDeleted && metadataExists) {
-            val index = loadMetadataIndex().remove(id)
-            saveMetadataIndex(index)
+        var existed = false
+        val index = metadataStore.update { current ->
+            existed = current.getById(id) != null
+            current.remove(id)
+        }
+        // Detach all profiles before removing the file, so a failed index write leaves them usable.
+        if (configFile.exists() && !configFile.delete()) {
+            Timber.w("Could not remove unreferenced override file: %s", id)
+        }
+        if (existed) {
             val userConfigsById = _configsFlow.value
                 .filterNot(OverrideConfig::isSystem)
                 .associateBy(OverrideConfig::id)
@@ -198,9 +201,7 @@ class OverrideConfigStore internal constructor(
             )
             return@withContext true
         }
-        if (fileDeleted) {
-            refreshConfigsFlow()
-        }
+        refreshConfigsFlow()
         false
     }
 
@@ -418,10 +419,10 @@ class OverrideConfigStore internal constructor(
 
     fun saveConfigJsonContent(id: String, content: String): Boolean {
         if (isSystemPreset(id)) return false
-        configsDir.mkdirs()
         val configFile = configsDir.resolve("$id.json")
         return try {
-            configFile.writeText(content)
+            json.decodeFromString(ConfigurationOverride.serializer(), content)
+            configFile.writeOverrideAtomically(content)
             true
         } catch (e: Exception) {
             false
@@ -432,13 +433,7 @@ class OverrideConfigStore internal constructor(
         val file = configsDir.resolve("$id.json")
         if (!file.exists()) return null
         return try {
-            val raw = file.readText()
-            val decoded = json.decodeFromString(ConfigurationOverride.serializer(), raw)
-            val cleaned = encodeConfigContent(decoded)
-            if (cleaned != raw) {
-                file.writeText(cleaned)
-            }
-            decoded
+            json.decodeFromString(ConfigurationOverride.serializer(), file.readText())
         } catch (e: Exception) {
             null
         }
@@ -450,26 +445,10 @@ class OverrideConfigStore internal constructor(
 
     private fun isReservedInternalConfig(id: String): Boolean = id.startsWith("__")
 
-    private fun loadMetadataIndex(): MetadataIndex {
-        val metadataIndex = if (!metadataFile.exists()) {
-            MetadataIndex()
-        } else {
-            try {
-                json.decodeFromString(MetadataIndex.serializer(), metadataFile.readText())
-            } catch (e: Exception) {
-                MetadataIndex()
-            }
-        }
-        val normalizedIndex = metadataIndex.normalizeUserSortOrders()
-        if (normalizedIndex != metadataIndex) {
-            saveMetadataIndex(normalizedIndex)
-        }
-        return normalizedIndex
-    }
+    private fun loadMetadataIndex(): MetadataIndex = metadataStore.read()
 
     private fun saveMetadataIndex(index: MetadataIndex) {
-        overridesDir.mkdirs()
-        metadataFile.writeText(json.encodeToString(MetadataIndex.serializer(), index))
+        metadataStore.update { it.copy(configs = index.configs) }
     }
 }
 
