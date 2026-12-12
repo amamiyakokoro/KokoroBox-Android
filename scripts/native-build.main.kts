@@ -66,9 +66,16 @@ class ProjectConfig {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
     }
+
+    fun appAbis() = getCsv("abi.app.list", "armeabi-v7a,arm64-v8a,x86,x86_64")
+        .also { require(it.isNotEmpty()) { "abi.app.list cannot be empty" } }
 }
 
 object SystemDetector {
+    val pythonExecutable by lazy {
+        if (os == "windows" && !checkCommandExists("python3")) "python" else "python3"
+    }
+
     val os: String by lazy {
         val osName = System.getProperty("os.name").lowercase()
         when {
@@ -108,7 +115,15 @@ data class CommandResult(
     val success: Boolean,
     val output: String = "",
     val error: String = ""
-)
+) {
+    fun requireSuccess(action: String) {
+        check(success) { "$action failed: ${error.ifBlank { output }.trim()}" }
+    }
+}
+
+fun File.requireOutput() {
+    check(isFile && length() > 0) { "Missing or empty build output: $absolutePath" }
+}
 
 fun executeCommand(
     command: List<String>,
@@ -268,26 +283,30 @@ class GoBuilder(private val config: ProjectConfig, private val ndkTools: NdkTool
         "x86_64" to "amd64"
     )
 
-    private val buildTags = config.getCsv("golang.buildTags", "cmfa")
+    private val buildTags by lazy {
+        // A workspace replacement records the version from go.mod, not the source commit.
+        // Go retains build tags in the stripped library's module metadata.
+        val checkout = File(config.getString("external.mihomo.dir"))
+        val head = executeCommand(
+            listOf("git", "rev-parse", "--verify", "HEAD"),
+            workingDir = checkout,
+            printStdout = false
+        )
+        head.requireSuccess("[Go] Reading Mihomo checkout at ${checkout.absolutePath}")
+        config.getCsv("golang.buildTags", "cmfa") + "kokorobox_mihomo_${head.output.trim()}"
+    }
     private val buildFlags = config.getCsv("golang.buildFlags", "-trimpath")
 
     fun buildAll() {
-        if (!sourceDir.exists()) {
-            println("[Go] Source directory not found: ${sourceDir.absolutePath}")
-            return
-        }
-
-        val abis = config.getCsv("abi.app.list", "armeabi-v7a,arm64-v8a,x86,x86_64")
+        check(sourceDir.isDirectory) { "[Go] Source directory not found: ${sourceDir.absolutePath}" }
+        val abis = config.appAbis()
         println("[Go] Building for ABIs: ${abis.joinToString()}")
 
         abis.forEach { abi -> buildForAbi(abi) }
     }
 
     private fun buildForAbi(abi: String) {
-        val arch = abiToGoArch[abi] ?: run {
-            println("[Go] Unsupported ABI: $abi")
-            return
-        }
+        val arch = abiToGoArch[abi] ?: error("[Go] Unsupported ABI: $abi")
 
         println("[building] Building for $abi (arch: $arch)...")
 
@@ -302,9 +321,7 @@ class GoBuilder(private val config: ProjectConfig, private val ndkTools: NdkTool
             add("go")
             add("build")
             add("-buildmode=c-shared")
-            if (buildTags.isNotEmpty()) {
-                add("-tags=${buildTags.joinToString(",")}")
-            }
+            add("-tags=${buildTags.joinToString(",")}")
             addAll(buildFlags)
             add("-o")
             add(outputFile.absolutePath)
@@ -319,14 +336,18 @@ class GoBuilder(private val config: ProjectConfig, private val ndkTools: NdkTool
             stderrPrefix = "[building][$abi]",
             stderrIsError = false
         )
-        if (result.success) {
-            stripLibrary(outputFile)
-            copyToAppJni(abi, outputFile)
-            println("[building] Successfully built $abi")
-        } else {
-            val reason = result.error.ifBlank { result.output }.trim()
-            println("[building] Failed to build $abi: $reason")
-        }
+        result.requireSuccess("[Go][$abi] Build")
+        outputFile.requireOutput()
+        stripLibrary(outputFile)
+        executeCommand(
+            listOf(
+                SystemDetector.pythonExecutable, "scripts/verify-native-bridge.py", "--mihomo-only",
+                "--root", ".", "--other-libraries", outputFile.absolutePath
+            ),
+            printStdout = false
+        ).requireSuccess("[Go][$abi] Mihomo verification")
+        copyToAppJni(abi, outputFile)
+        println("[building] Successfully built $abi")
     }
 
     private fun buildGoEnv(abi: String): Map<String, String> {
@@ -349,7 +370,7 @@ class GoBuilder(private val config: ProjectConfig, private val ndkTools: NdkTool
             command = command,
             printStdout = false,
             printStderr = false
-        )
+        ).requireSuccess("[Go] Stripping ${libFile.absolutePath}")
     }
 
     private fun copyToAppJni(abi: String, sourceLib: File) {
@@ -376,12 +397,8 @@ class RustBuilder(private val config: ProjectConfig) {
     private val appJniRoot = File("jniLibs")
 
     fun buildAll() {
-        if (!sourceDir.exists()) {
-            println("[Rust] Source directory not found: ${sourceDir.absolutePath}")
-            return
-        }
-
-        val abis = config.getCsv("abi.app.list", "armeabi-v7a,arm64-v8a,x86,x86_64")
+        check(sourceDir.isDirectory) { "[Rust] Source directory not found: ${sourceDir.absolutePath}" }
+        val abis = config.appAbis()
         println("[Rust] Building for ABIs: ${abis.joinToString()}")
 
         abis.forEach { abi -> buildForAbi(abi) }
@@ -404,18 +421,11 @@ class RustBuilder(private val config: ProjectConfig) {
             stderrPrefix = "[building][$abi]",
             stderrIsError = false
         )
-        if (result.success) {
-            val sourceLib = File(outputDir, "$abi/liboverride.so")
-            if (sourceLib.exists()) {
-                copyToAppJni(abi, sourceLib)
-                println("[building] Successfully built $abi (Rust)")
-            } else {
-                println("[building] Output library not found: ${sourceLib.absolutePath}")
-            }
-        } else {
-            val reason = result.error.ifBlank { result.output }.trim()
-            println("[building] Failed to build $abi (Rust): $reason")
-        }
+        result.requireSuccess("[Rust][$abi] Build")
+        val sourceLib = File(outputDir, "$abi/liboverride.so")
+        sourceLib.requireOutput()
+        copyToAppJni(abi, sourceLib)
+        println("[building] Successfully built $abi (Rust)")
     }
 
     private fun copyToAppJni(abi: String, sourceLib: File) {
@@ -436,13 +446,9 @@ class CppBuilder(private val config: ProjectConfig, private val ndkTools: NdkToo
     private val appJniRoot = File("jniLibs")
 
     fun buildAll() {
-        if (!sourceDir.exists()) {
-            println("[C++] Source directory not found: ${sourceDir.absolutePath}")
-            return
-        }
-
+        check(sourceDir.isDirectory) { "[C++] Source directory not found: ${sourceDir.absolutePath}" }
         val gitInfoFile = generateGitInfo()
-        val abis = config.getCsv("abi.app.list", "armeabi-v7a,arm64-v8a,x86,x86_64")
+        val abis = config.appAbis()
         println("[C++] Building for ABIs: ${abis.joinToString()}")
         abis.forEach { abi -> buildForAbi(abi, gitInfoFile) }
     }
@@ -494,10 +500,8 @@ class CppBuilder(private val config: ProjectConfig, private val ndkTools: NdkToo
         val goLibDir = File(goOutputDir, abi)
         val goHeader = File(goLibDir, "libclash.h")
         val goLibrary = File(goLibDir, "libclash.so")
-        if (!goHeader.exists() || !goLibrary.exists()) {
-            println("[building][$abi] Skipping: Go outputs missing at ${goLibDir.absolutePath}")
-            return
-        }
+        goHeader.requireOutput()
+        goLibrary.requireOutput()
 
         println("[building] Building for $abi (C++)...")
         val buildDir = File(outputDir, abi)
@@ -537,11 +541,7 @@ class CppBuilder(private val config: ProjectConfig, private val ndkTools: NdkToo
             stderrPrefix = "[building][$abi][cmake]",
             stderrIsError = false
         )
-        if (!configureResult.success) {
-            val reason = configureResult.error.ifBlank { configureResult.output }.trim()
-            println("[building][$abi] Failed to configure: $reason")
-            return
-        }
+        configureResult.requireSuccess("[C++][$abi] CMake configuration")
 
         val buildResult = executeCommand(
             command = listOf(cmakePath, "--build", buildDir.absolutePath, "--target", "bridge"),
@@ -549,18 +549,10 @@ class CppBuilder(private val config: ProjectConfig, private val ndkTools: NdkToo
             stderrPrefix = "[building][$abi][cmake]",
             stderrIsError = false
         )
-        if (!buildResult.success) {
-            val reason = buildResult.error.ifBlank { buildResult.output }.trim()
-            println("[building][$abi] Failed to build: $reason")
-            return
-        }
+        buildResult.requireSuccess("[C++][$abi] Build")
 
         val builtLib = File(objDir, "libbridge.so")
-        if (!builtLib.exists()) {
-            println("[building][$abi] Output library not found: ${builtLib.absolutePath}")
-            return
-        }
-
+        builtLib.requireOutput()
         stripLibrary(builtLib)
         copyToAppJni(abi, builtLib)
         println("[building][$abi] Successfully built (C++)")
@@ -571,7 +563,7 @@ class CppBuilder(private val config: ProjectConfig, private val ndkTools: NdkToo
             command = listOf(ndkTools.getStripPath(), "--strip-unneeded", libFile.absolutePath),
             printStdout = false,
             printStderr = false
-        )
+        ).requireSuccess("[C++] Stripping ${libFile.absolutePath}")
     }
 
     private fun copyToAppJni(abi: String, sourceLib: File) {
@@ -587,9 +579,6 @@ class CppBuilder(private val config: ProjectConfig, private val ndkTools: NdkToo
 
 class ResourceDownloader(private val config: ProjectConfig) {
     private val outputDir = File("build/generated/assets/geo")
-    private val pythonExecutable by lazy {
-        if (SystemDetector.os == "windows" && !SystemDetector.checkCommandExists("python3")) "python" else "python3"
-    }
 
     fun downloadGeoFiles() {
         outputDir.mkdirs()
@@ -651,7 +640,7 @@ class ResourceDownloader(private val config: ProjectConfig) {
                     shutil.copyfileobj(source, output)
             """.trimIndent()
             val result = executeCommand(
-                listOf(pythonExecutable, "-c", script, sourceFile.absolutePath, tempOutputFile.absolutePath),
+                listOf(SystemDetector.pythonExecutable, "-c", script, sourceFile.absolutePath, tempOutputFile.absolutePath),
                 printStdout = false,
                 printStderr = false,
             )
@@ -692,7 +681,7 @@ fun printUsage() {
         Options:
           --go       Build Go native libraries
           --rust     Build Rust config compiler
-          --cpp      Generate CMake/git info
+          --cpp      Build the C++ bridge using existing Go outputs
           --geo      Download and compress Geo assets with Python 3 into build/generated/assets/geo
           --clean    Clean build outputs
           --all      Build everything (default)
