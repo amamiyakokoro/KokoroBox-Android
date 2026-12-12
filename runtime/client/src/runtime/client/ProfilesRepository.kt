@@ -30,6 +30,7 @@ import com.amamiyakokoro.box.service.root.RootTunReloadScheduler
 import com.amamiyakokoro.box.service.common.constants.Intents
 import com.amamiyakokoro.box.service.common.util.appContextOrSelf
 import com.amamiyakokoro.box.service.remote.IFetchObserver
+import com.amamiyakokoro.box.service.remote.ProfileUpdateSettings
 import com.amamiyakokoro.box.service.root.RootTunStateStore
 import com.amamiyakokoro.box.service.runtime.entity.Profile
 import kotlinx.coroutines.Dispatchers
@@ -135,11 +136,15 @@ class ProfilesRepository(
         }.getOrThrow()
     }
 
-    suspend fun updateProfile(uuid: UUID, callback: IFetchObserver? = null) {
+    suspend fun updateProfile(
+        uuid: UUID,
+        callback: IFetchObserver? = null,
+        settings: ProfileUpdateSettings? = null,
+    ) {
         safeApiCall(TAG, "updateProfile") {
             Timber.d("Updating profile: uuid=$uuid")
             ServiceClient.connect(context)
-            ServiceClient.profile().update(uuid, callback)
+            ServiceClient.profile().update(uuid, callback, settings)
         }.getOrThrow()
     }
 

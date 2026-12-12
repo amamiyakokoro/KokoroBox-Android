@@ -37,6 +37,7 @@ import com.amamiyakokoro.box.data.store.ProfileLink
 import com.amamiyakokoro.box.data.store.ProfileLinksStore
 import com.amamiyakokoro.box.runtime.client.ProfilesRepository
 import com.amamiyakokoro.box.service.remote.IFetchObserver
+import com.amamiyakokoro.box.service.remote.ProfileUpdateSettings
 import com.amamiyakokoro.box.service.runtime.entity.Profile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -315,7 +316,7 @@ class ProfilesViewModel(
         }
     }
 
-    fun updateProfile(uuid: UUID) {
+    fun updateProfile(uuid: UUID, settings: ProfileUpdateSettings? = null) {
         if (uuid in _updatingProfileIds.value) return
         val updateJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -329,7 +330,7 @@ class ProfilesViewModel(
                     _downloadProgress.value = status.toDownloadProgress()
                 }
 
-                profilesRepository.updateProfile(uuid, observer)
+                profilesRepository.updateProfile(uuid, observer, settings)
                 if (!profileConfigExists(uuid)) {
                     error("Updated configuration file is missing")
                 }
@@ -405,30 +406,13 @@ class ProfilesViewModel(
         interval: Long,
         userAgent: String,
     ) {
-        if (uuid in _updatingProfileIds.value) return
-        viewModelScope.launch {
-            var patched = false
-            try {
-                applyLoading(true)
-                profilesRepository.patchProfile(
-                    uuid,
-                    name,
-                    source,
-                    interval,
-                    resolveProfileUserAgent(Profile.Type.Url, source, userAgent),
-                )
-                refreshProfiles()
-                patched = true
-                Timber.i("Kokoro profile settings patched: $uuid")
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                Timber.e(e, "Failed to patch Kokoro profile settings")
-                showError(UiText.Resource(LocaleR.string.profiles_vm_message_update_failed, listOf(e.message.orEmpty())))
-            } finally {
-                applyLoading(false)
-            }
-            if (patched) updateProfile(uuid)
-        }
+        updateProfile(
+            uuid,
+            ProfileUpdateSettings(
+                name, source, interval,
+                resolveProfileUserAgent(Profile.Type.Url, source, userAgent),
+            ),
+        )
     }
 
     fun importProfileFromFile(uri: Uri, name: String) {

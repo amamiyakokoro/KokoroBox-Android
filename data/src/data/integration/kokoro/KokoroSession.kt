@@ -29,6 +29,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -88,6 +89,37 @@ object KokoroApi {
 
     fun isManagedSubscriptionUrl(url: String): Boolean =
         isAuthenticatedSubscriptionUrl(url) || isLegacySubscriptionUrl(url)
+
+    /** Metadata-only edits keep the exact URL. Editing options never changes the subscription owner. */
+    fun editedSubscriptionUrl(original: String, editedOptions: String?): String {
+        if (editedOptions == null) return original
+        require(isAuthenticatedSubscriptionUrl(editedOptions))
+        return if (isLegacySubscriptionUrl(original)) {
+            legacyConfigUrl(original.toHttpUrl(), editedOptions.toHttpUrl()).toString()
+        } else {
+            require(isAuthenticatedSubscriptionUrl(original))
+            editedOptions
+        }
+    }
+
+    internal fun legacyConfigUrl(original: HttpUrl, options: HttpUrl): HttpUrl {
+        val builder = original.newBuilder()
+        for (name in listOf("protocol", "plan", "isp", "mode")) {
+            builder.removeAllQueryParameters(name)
+            options.queryParameter(name)?.let { builder.addQueryParameter(name, it) }
+        }
+        for (name in listOf("rule_source", "final_route", "rule_provider_auto_update", "profile_update", "profile_update_hours")) {
+            builder.removeAllQueryParameters(name)
+        }
+        val updateRules = options.queryParameter("rule_provider_auto_update")?.toBooleanStrictOrNull() != false
+        val updateProfile = options.queryParameter("profile_update")?.toBooleanStrictOrNull() != false
+        return builder
+            .setQueryParameter("rule", options.queryParameter("rule_source") ?: "origin")
+            .setQueryParameter("match", if (options.queryParameter("final_route") == "direct") "direct" else "none")
+            .setQueryParameter("rule_update", if (updateRules) "enable" else "disable")
+            .setQueryParameter("update", if (updateProfile) options.queryParameter("profile_update_hours") ?: "1" else "off")
+            .build()
+    }
 
     private val AUTHORIZED_API_PATHS = setOf(
         "/api/app/me",
@@ -251,46 +283,13 @@ class KokoroSession internal constructor(
                 ?: throw IOException("The Kokoro account has no subscription credential")
         }
 
-        val fallbackBuilder = KokoroApi.LEGACY_SUBSCRIPTION_CONFIG_URL.toHttpUrl().newBuilder()
+        val legacyUrl = KokoroApi.LEGACY_SUBSCRIPTION_CONFIG_URL.toHttpUrl().newBuilder()
             .addQueryParameter("uuid", proxyUuid)
             .addQueryParameter("client", "meta")
-        fun copyQueryParameter(name: String) {
-            request.url.queryParameter(name)?.let { fallbackBuilder.addQueryParameter(name, it) }
-        }
-        copyQueryParameter("protocol")
-        copyQueryParameter("plan")
-        copyQueryParameter("isp")
-        copyQueryParameter("mode")
-        fallbackBuilder.addQueryParameter(
-            "rule",
-            request.url.queryParameter("rule_source") ?: "origin",
-        )
-        fallbackBuilder.addQueryParameter(
-            "match",
-            if (request.url.queryParameter("final_route") == "direct") "direct" else "none",
-        )
-        fallbackBuilder.addQueryParameter(
-            "rule_update",
-            if (request.url.queryParameter("rule_provider_auto_update")?.toBooleanStrictOrNull() != false) {
-                "enable"
-            } else {
-                "disable"
-            },
-        )
-        val profileAutoUpdate = request.url.queryParameter("profile_update")
-            ?.toBooleanStrictOrNull()
-            ?: true
-        fallbackBuilder.addQueryParameter(
-            "update",
-            if (profileAutoUpdate) {
-                request.url.queryParameter("profile_update_hours") ?: "1"
-            } else {
-                "off"
-            },
-        )
+            .build()
         val fallbackRequest = request.newBuilder()
             .removeHeader("Authorization")
-            .url(fallbackBuilder.build())
+            .url(KokoroApi.legacyConfigUrl(legacyUrl, request.url))
             .build()
         httpClient.newCall(fallbackRequest).execute()
     }

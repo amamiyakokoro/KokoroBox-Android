@@ -28,6 +28,20 @@ import java.util.concurrent.TimeUnit
 class KokoroSessionTest {
     private val json = Json { ignoreUnknownKeys = true }
 
+    @Test fun metadataOnlyEditsKeepOriginalSubscriptionAndLegacyOptionsPreserveOwner() {
+        val legacy = "${KokoroApi.LEGACY_SUBSCRIPTION_CONFIG_URL}?uuid=owner&client=meta&rule=origin&update=3"
+        val auth = "${KokoroApi.SUBSCRIPTION_CONFIG_URL}?rule_source=mirror&profile_update=false"
+        assertEquals(legacy, KokoroApi.editedSubscriptionUrl(legacy, null))
+        assertEquals(auth, KokoroApi.editedSubscriptionUrl(auth, null))
+        val edited = KokoroApi.editedSubscriptionUrl(legacy, auth).toHttpUrl()
+        assertEquals("/api/config", edited.encodedPath)
+        assertEquals("owner", edited.queryParameter("uuid"))
+        assertEquals("meta", edited.queryParameter("client"))
+        assertEquals("mirror", edited.queryParameter("rule"))
+        assertEquals("off", edited.queryParameter("update"))
+        assertEquals(1, edited.queryParameterValues("update").size)
+    }
+
     // Serialization exercises process-recreation data shape, not Android Keystore or OS dispatch.
     private class SerializedStore : KokoroAuthStore {
         private val json = Json { ignoreUnknownKeys = true }

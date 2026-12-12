@@ -1,6 +1,7 @@
 package com.amamiyakokoro.box.service
 
 import com.amamiyakokoro.box.service.runtime.entity.Imported
+import com.amamiyakokoro.box.service.remote.ProfileUpdateSettings
 import com.amamiyakokoro.box.service.runtime.entity.Profile
 import java.util.UUID
 import org.junit.Assert.*
@@ -32,6 +33,14 @@ class ProfileUpdateMergeTest {
 
     @Test fun appliesServerDefaultsWhenUserDidNotEditFields() {
         assertEquals(downloaded, mergeProfileUpdate(before, before, downloaded))
+    }
+
+    @Test fun candidateSettingsRemainSeparateUntilCommittedAndNeverOverrideNewerEdits() {
+        val edit = ProfileUpdateSettings("New", "https://example.com/other", 5L, "NewAgent")
+        val candidate = before.withUpdateSettings(edit)
+        assertEquals("https://example.com/subscription", before.source)
+        assertEquals(candidate, mergeProfileUpdate(before, before, candidate))
+        assertNull(mergeProfileUpdate(before, before.copy(source = "https://example.com/newer"), candidate))
     }
 
     @Test fun rejectsResultsForChangedDownloadSettings() {

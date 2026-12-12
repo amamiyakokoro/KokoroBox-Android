@@ -35,6 +35,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.amamiyakokoro.box.data.model.OverrideConfig
 import com.amamiyakokoro.box.core.locale.R as LocaleR
+import com.amamiyakokoro.box.data.integration.kokoro.KokoroApi as KokoroBackendApi
 import com.amamiyakokoro.box.data.model.ProfileBinding
 import com.amamiyakokoro.box.presentation.component.AppActionBottomSheet
 import com.amamiyakokoro.box.presentation.component.AppBottomSheetCloseAction
@@ -182,7 +183,6 @@ internal fun ProfileSettingsDialog(
         ?.overrideIds
         .orEmpty()
         .filterNot(::isBuiltinPresetOverrideId)
-    val appliedOverrideIds = initialOverrideIds
     val initialSubscriptionSettings = KokoroApi.parseConfigSettings(profile.source)
     val isKokoroSubscription = KokoroApi.isManagedConfigUrl(profile.source)
     var editName by remember { mutableStateOf(profile.name) }
@@ -219,9 +219,14 @@ internal fun ProfileSettingsDialog(
     val saveSettings = {
         val trimmedName = editName.trim()
         val trimmedSource = editSource.trim()
-        val normalizedSubscriptionSettings = subscriptionSettings?.let(subscriptionOptions::normalize)
+        val normalizedSubscriptionSettings = subscriptionSettings
+            ?.takeIf { it != initialSubscriptionSettings }
+            ?.let(subscriptionOptions::normalize)
         val targetSource = when {
-            normalizedSubscriptionSettings != null -> KokoroApi.buildConfigUrl(normalizedSubscriptionSettings)
+            isKokoroSubscription -> KokoroBackendApi.editedSubscriptionUrl(
+                profile.source,
+                normalizedSubscriptionSettings?.let(KokoroApi::buildConfigUrl),
+            )
             profile.type == Profile.Type.Url && trimmedSource.isNotEmpty() -> trimmedSource
             else -> profile.source
         }

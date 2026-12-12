@@ -25,12 +25,24 @@ package com.amamiyakokoro.box.service.remote
 import com.amamiyakokoro.box.service.runtime.entity.Profile
 import java.util.*
 
+/** Applied only after the proposed subscription has been downloaded and validated. */
+data class ProfileUpdateSettings(
+    val name: String,
+    val source: String,
+    val interval: Long,
+    val userAgent: String,
+)
+
 interface IProfileManager {
     suspend fun create(type: Profile.Type, name: String, source: String = "", userAgent: String = ""): UUID
     suspend fun clone(uuid: UUID): UUID
     suspend fun delete(uuid: UUID)
     suspend fun patch(uuid: UUID, name: String, source: String, interval: Long, userAgent: String)
-    suspend fun update(uuid: UUID, callback: IFetchObserver? = null)
+    suspend fun update(
+        uuid: UUID,
+        callback: IFetchObserver? = null,
+        settings: ProfileUpdateSettings? = null,
+    )
     suspend fun queryByUUID(uuid: UUID): Profile?
     suspend fun queryAll(): List<Profile>
     suspend fun queryActive(): Profile?

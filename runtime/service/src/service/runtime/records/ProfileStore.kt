@@ -50,7 +50,7 @@ object ProfileStore {
 
     fun saveImported(list: List<Imported>) {
         val jsonString = json.encodeToString(ListSerializer(Imported.serializer()), list)
-        mmkv.encode("imported", jsonString)
+        check(mmkv.encode(IMPORTED_KEY, jsonString)) { "Could not persist profile metadata" }
     }
 
     fun loadImported(): List<Imported> {

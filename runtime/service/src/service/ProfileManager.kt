@@ -24,6 +24,7 @@ package com.amamiyakokoro.box.service
 
 import android.content.Context
 import com.amamiyakokoro.box.service.remote.IFetchObserver
+import com.amamiyakokoro.box.service.remote.ProfileUpdateSettings
 import com.amamiyakokoro.box.service.remote.IProfileManager
 import com.amamiyakokoro.box.service.runtime.config.ServiceStore
 import com.amamiyakokoro.box.service.runtime.entity.Imported
@@ -130,8 +131,9 @@ class ProfileManager(private val context: Context) : IProfileManager,
         }
     }
 
-    override suspend fun update(uuid: UUID, callback: IFetchObserver?) {
-        ProfileProcessor.update(context, uuid, callback)
+    override suspend fun update(uuid: UUID, callback: IFetchObserver?, settings: ProfileUpdateSettings?) {
+        val validated = settings?.copy(userAgent = normalizeUserAgent(settings.userAgent))
+        ProfileProcessor.update(context, uuid, callback, settings = validated)
     }
 
     override suspend fun delete(uuid: UUID) {

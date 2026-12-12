@@ -44,6 +44,7 @@ import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
 import org.koin.core.Koin
 import com.amamiyakokoro.box.service.ProfileUpdateJobService
+import com.amamiyakokoro.box.service.recoverProfileUpdates
 import timber.log.Timber
 
 class App : Application() {
@@ -65,6 +66,7 @@ class App : Application() {
         StartupGate.verify(this)
         Global.init(this)
         MMKV.initialize(this)
+        recoverProfileUpdates(filesDir.resolve("imported"))
 
         val koinApp = startKoin {
             androidContext(this@App)

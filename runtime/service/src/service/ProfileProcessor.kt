@@ -32,6 +32,7 @@ import com.amamiyakokoro.box.data.integration.kokoro.KokoroSession
 import com.amamiyakokoro.box.data.gateway.SharedOkHttpClient
 import com.amamiyakokoro.box.service.common.log.Log
 import com.amamiyakokoro.box.service.remote.IFetchObserver
+import com.amamiyakokoro.box.service.remote.ProfileUpdateSettings
 import com.amamiyakokoro.box.service.runtime.config.ServiceStore
 import com.amamiyakokoro.box.service.runtime.entity.Imported
 import com.amamiyakokoro.box.service.runtime.entity.Profile
@@ -40,6 +41,7 @@ import com.amamiyakokoro.box.service.runtime.records.SelectionDao
 import com.amamiyakokoro.box.service.runtime.util.directoryLastModified
 import com.amamiyakokoro.box.service.runtime.util.importedDir
 import com.amamiyakokoro.box.service.runtime.util.sendProfileChanged
+import com.amamiyakokoro.box.service.runtime.util.sendProfileUpdated
 import com.amamiyakokoro.box.core.util.ProfileUpdatePolicy
 import com.tencent.mmkv.MMKV
 import kotlinx.coroutines.CancellationException
@@ -189,7 +191,7 @@ object ProfileProcessor {
                 val profileAutoUpdate = subscriptionUri.getQueryParameter("profile_update")
                     ?.toBooleanStrictOrNull()
                     ?: (subscriptionUri.getQueryParameter("update") != "off")
-                val subInfo = if (isKokoroSubscription && !profileAutoUpdate) {
+                val subInfo = if (KokoroApi.isManagedSubscriptionUrl(url) && !profileAutoUpdate) {
                     parsedInfo.copy(interval = 0)
                 } else {
                     parsedInfo
@@ -436,11 +438,13 @@ object ProfileProcessor {
         uuid: UUID,
         callback: IFetchObserver?,
         onlyIfDue: Boolean = false,
+        settings: ProfileUpdateSettings? = null,
     ) {
         withContext(Dispatchers.IO) {
             processLock.withLock {
                 val targetDir = context.importedDir.resolve(uuid.toString())
-                val stagingDir = context.cacheDir.resolve("profile-staging").resolve(uuid.toString())
+                val update = ProfileDirectoryUpdate(targetDir)
+                val stagingDir = update.staging
                 val snapshot = profileLock.withLock {
                     val imported = ImportedDao.queryByUUID(uuid)
                         ?: throw IllegalArgumentException("profile $uuid not found")
@@ -461,12 +465,7 @@ object ProfileProcessor {
                         lastUpdateAttemptAt = System.currentTimeMillis(),
                         lastUpdateFailed = true,
                     ))
-                    stagingDir.deleteRecursively()
-                    stagingDir.mkdirs()
-
-                    if (targetDir.exists()) {
-                        targetDir.copyRecursively(stagingDir, overwrite = true)
-                    }
+                    update.prepare()
 
                     UpdateSnapshot(
                         imported = imported,
@@ -475,20 +474,21 @@ object ProfileProcessor {
                     )
                 }
 
+                val requested = snapshot.imported.withUpdateSettings(settings)
                 var cb = callback
                 val deferKokoroProviderDownloads =
-                    snapshot.imported.type == Profile.Type.Url &&
+                    requested.type == Profile.Type.Url &&
                         !snapshot.hasCommittedRuntime &&
-                        KokoroApi.isManagedSubscriptionUrl(snapshot.imported.source)
+                        KokoroApi.isManagedSubscriptionUrl(requested.source)
 
-                try {
+                val committed = try {
                     val subInfo = awaitProfilePreparation {
-                        val subscriptionInfo = if (snapshot.imported.type == Profile.Type.Url) {
+                        val subscriptionInfo = if (requested.type == Profile.Type.Url) {
                             fetchUrlSubscription(
                                 context,
                                 stagingDir,
-                                snapshot.imported.source,
-                                snapshot.imported.userAgent,
+                                requested.source,
+                                requested.userAgent,
                             ) { progress ->
                                 try {
                                     cb?.updateStatus(
@@ -509,11 +509,11 @@ object ProfileProcessor {
                         // Kokoro endpoint. Do not let the native validator fetch the source again: its
                         // HTTP client cannot attach the App bearer token and would overwrite config.yaml
                         // with the 401 response body before validation.
-                        val requiresNativeFetch = snapshot.imported.type != Profile.Type.Url
+                        val requiresNativeFetch = requested.type != Profile.Type.Url
                         StartupTaskCoordinator.awaitGeoInitialization()
                         Clash.fetchAndValid(
                             path = stagingDir,
-                            url = snapshot.imported.source,
+                            url = requested.source,
                             force = requiresNativeFetch,
                             downloadProviders = !deferKokoroProviderDownloads,
                         ) {
@@ -529,42 +529,33 @@ object ProfileProcessor {
                         subscriptionInfo
                     }
 
-                    val committed = profileLock.withLock {
+                    profileLock.withLock {
                         currentCoroutineContext().ensureActive()
-                        val current = ImportedDao.queryByUUID(snapshot.imported.uuid)
+                        val current = ImportedDao.queryByUUID(requested.uuid)
                         if (current != null) {
-                            val finalName = if (snapshot.imported.type == Profile.Type.Url) {
-                                resolveSubscriptionName(snapshot.imported.name, snapshot.imported.source, subInfo)
-                            } else snapshot.imported.name
+                            val finalName = if (requested.type == Profile.Type.Url) {
+                                resolveSubscriptionName(requested.name, requested.source, subInfo)
+                            } else requested.name
 
-                            val downloaded = snapshot.imported.copy(
+                            val downloaded = requested.copy(
                                 name = finalName,
                                 lastUpdateAttemptAt = System.currentTimeMillis(),
                                 lastUpdateFailed = false,
-                                interval = if (snapshot.imported.type == Profile.Type.Url && subInfo != null) {
+                                interval = if (requested.type == Profile.Type.Url && subInfo != null) {
                                     subInfo.interval.toLong() * 60 * 60 * 1000
-                                } else snapshot.imported.interval,
-                                upload = subInfo?.upload ?: snapshot.imported.upload,
-                                download = subInfo?.download ?: snapshot.imported.download,
-                                total = subInfo?.total ?: snapshot.imported.total,
-                                expire = subInfo?.expire ?: snapshot.imported.expire,
+                                } else requested.interval,
+                                upload = subInfo?.upload ?: requested.upload,
+                                download = subInfo?.download ?: requested.download,
+                                total = subInfo?.total ?: requested.total,
+                                expire = subInfo?.expire ?: requested.expire,
                             )
                             val updated = mergeProfileUpdate(snapshot.imported, current, downloaded)
                                 ?: throw ProfileUpdateSupersededException()
-                            targetDir.deleteRecursively()
-                            stagingDir.copyRecursively(targetDir, overwrite = true)
-                            ImportedDao.update(updated)
-
-                            context.sendProfileChanged(snapshot.imported.uuid)
+                            update.commit { ImportedDao.update(updated) }
                             true
                         } else {
                             false
                         }
-                    }
-                    if (committed && deferKokoroProviderDownloads) {
-                        KokoroProviderPrefetchJobService.schedule(context, snapshot.imported.uuid)
-                    } else if (committed) {
-                        KokoroProviderPrefetchJobService.cancel(context, snapshot.imported.uuid)
                     }
                 } catch (e: Exception) {
                     withContext(NonCancellable) {
@@ -593,6 +584,12 @@ object ProfileProcessor {
                 } finally {
                     stagingDir.deleteRecursively()
                 }
+                if (committed) context.sendProfileUpdated(snapshot.imported.uuid)
+                if (committed && deferKokoroProviderDownloads) {
+                    KokoroProviderPrefetchJobService.schedule(context, snapshot.imported.uuid)
+                } else if (committed) {
+                    KokoroProviderPrefetchJobService.cancel(context, snapshot.imported.uuid)
+                }
             }
         }
     }
@@ -611,11 +608,12 @@ object ProfileProcessor {
     suspend fun delete(context: Context, uuid: UUID) {
         withContext(Dispatchers.IO + NonCancellable) {
             profileLock.withLock {
+                val imported = context.importedDir.resolve(uuid.toString())
+                ProfileDirectoryUpdate(imported).discardBackup()
                 ImportedDao.remove(uuid)
                 SelectionDao.clear(uuid)
                 KokoroProviderPrefetchJobService.cancel(context, uuid)
 
-                val imported = context.importedDir.resolve(uuid.toString())
                 imported.deleteRecursively()
 
                 context.sendProfileChanged(uuid)
