@@ -23,6 +23,7 @@
 package com.amamiyakokoro.box.remote
 
 import android.content.Context
+import com.amamiyakokoro.box.core.util.decodeHealthCheckDelay
 import com.amamiyakokoro.box.core.model.*
 import com.amamiyakokoro.box.core.util.PollingTimerSpecs
 import com.amamiyakokoro.box.core.util.PollingTimers
@@ -35,9 +36,6 @@ import com.amamiyakokoro.box.service.root.RootTunRuntimeRecovery
 import com.amamiyakokoro.box.service.root.RootTunStateStore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
-import kotlinx.serialization.json.int
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import timber.log.Timber
 
 class RuntimeClashManager(
@@ -203,8 +201,7 @@ class RuntimeClashManager(
         return queryWithRuntimeSuspend(
             rootCall = {
                 val payload = RootTunController.healthCheckProxy(appContext, group, proxyName)
-                val json = kotlinx.serialization.json.Json.parseToJsonElement(payload)
-                json.jsonObject["delay"]?.jsonPrimitive?.int ?: -1
+                decodeHealthCheckDelay(payload)
             },
             localCall = { local.healthCheckProxy(group, proxyName) },
             fallbackOnRootFailure = false,

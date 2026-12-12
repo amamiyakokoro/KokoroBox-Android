@@ -24,6 +24,7 @@ package com.amamiyakokoro.box.service
 
 import android.content.Context
 import android.content.Intent
+import com.amamiyakokoro.box.core.util.decodeHealthCheckDelay
 import com.amamiyakokoro.box.core.Clash
 import com.amamiyakokoro.box.core.model.ConnectionDiagnostic
 import com.amamiyakokoro.box.core.model.ConnectionSnapshot
@@ -55,9 +56,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.int
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import timber.log.Timber
 
 class ClashManager(private val context: Context) : IClashManager,
@@ -175,8 +173,7 @@ class ClashManager(private val context: Context) : IClashManager,
     override suspend fun healthCheckProxy(group: String, proxyName: String): Int {
         Timber.d("ClashManager healthCheckProxy: group=%s proxy=%s", group, proxyName)
         val json = Clash.healthCheckProxy(proxyName).await()
-        val obj = kotlinx.serialization.json.Json.parseToJsonElement(json)
-        return obj.jsonObject["delay"]?.jsonPrimitive?.int ?: -1
+        return decodeHealthCheckDelay(json)
     }
 
     override suspend fun updateProvider(type: Provider.Type, name: String) {

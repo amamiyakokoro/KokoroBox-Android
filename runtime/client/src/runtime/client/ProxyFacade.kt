@@ -29,6 +29,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.VpnService
 import android.os.Build
+import com.amamiyakokoro.box.core.util.decodeHealthCheckDelay
 import com.amamiyakokoro.box.core.Clash
 import com.amamiyakokoro.box.core.model.*
 import com.amamiyakokoro.box.core.util.RuntimePowerPolicy
@@ -466,7 +467,7 @@ class ProxyFacade(
     suspend fun healthCheckProxy(group: String, proxyName: String): Int {
         Timber.d("Health check proxy request: group=%s proxy=%s", group, proxyName)
         val delay = if (_runtimeSnapshot.value.owner == RuntimeOwner.RootTun) {
-            RootTunController.healthCheckProxy(appContext, group, proxyName).toIntOrNull() ?: 0
+            decodeHealthCheckDelay(RootTunController.healthCheckProxy(appContext, group, proxyName))
         } else {
             connectCurrentBackend()
             ServiceClient.clash().healthCheckProxy(group, proxyName)
