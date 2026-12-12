@@ -27,6 +27,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.amamiyakokoro.box.runtime.service.R
 import com.amamiyakokoro.box.service.runtime.config.AccessControlMode
 import com.amamiyakokoro.box.service.runtime.config.ServiceStore
 
@@ -46,53 +47,27 @@ internal class RootTunPackageResolver(
     )
 
     fun resolve(): Result {
+        val mode = store.accessControlMode
         val selectedPackages = store.accessControlPackages
-        val packageUidLookup = resolvePackageUidLookup(selectedPackages)
-        val packageUidMap = packageUidLookup.packageUidMap
-        val allAppUid = packageUidMap.values
-            .asSequence()
-            .filter { it >= APP_UID_MIN }
-            .filterNot { it == context.applicationInfo.uid }
-            .toSortedSet()
-
-        val selectedUid = selectedPackages
-            .asSequence()
-            .mapNotNull(packageUidMap::get)
-            .filter { it >= APP_UID_MIN }
-            .filterNot { it == context.applicationInfo.uid }
-            .toSortedSet()
-
-        val missingPackages = selectedPackages
-            .filterNot(packageUidMap::containsKey)
-            .toSortedSet()
-
-        val includeUid = when (store.accessControlMode) {
-            AccessControlMode.AcceptAll -> allAppUid
-            AccessControlMode.AcceptSelected -> selectedUid
-            AccessControlMode.RejectAll -> emptySet()
-            AccessControlMode.RejectSelected -> {
-                check(packageUidLookup.hasFullPackageAccess) {
-                    "App list permission is required to compute all application UIDs"
-                }
-                allAppUid - selectedUid
-            }
-        }.toList()
-
-        if (store.accessControlMode == AccessControlMode.AcceptAll) {
+        val packageUidLookup = resolvePackageUidLookup(mode, selectedPackages)
+        if (mode == AccessControlMode.AcceptAll || mode == AccessControlMode.RejectSelected) {
             check(packageUidLookup.hasFullPackageAccess) {
                 "App list permission is required to compute all application UIDs"
             }
         }
-
+        val packageUidMap = packageUidLookup.packageUidMap
+        val ownUid = context.applicationInfo.uid
         return Result(
-            includeUid = includeUid,
-            excludeUid = listOf(context.applicationInfo.uid).distinct().sorted(),
-            missingPackages = missingPackages,
+            includeUid = rootTunIncludedUids(mode, selectedPackages, packageUidMap, ownUid) {
+                context.getString(R.string.root_tun_empty_app_list)
+            },
+            excludeUid = listOf(ownUid),
+            missingPackages = selectedPackages.filterNot(packageUidMap::containsKey).toSortedSet(),
         )
     }
 
-    private fun resolvePackageUidLookup(selectedPackages: Set<String>): PackageUidLookup {
-        return when (store.accessControlMode) {
+    private fun resolvePackageUidLookup(mode: AccessControlMode, selectedPackages: Set<String>): PackageUidLookup {
+        return when (mode) {
             AccessControlMode.AcceptAll,
             AccessControlMode.RejectSelected -> resolveFullPackageUidLookup(selectedPackages)
 
@@ -207,7 +182,25 @@ internal class RootTunPackageResolver(
     }
 
     private companion object {
-        const val APP_UID_MIN = 10_000
         const val MIUI_GET_INSTALLED_APPS_PERMISSION = "com.android.permission.GET_INSTALLED_APPS"
     }
+}
+
+internal fun rootTunIncludedUids(
+    mode: AccessControlMode,
+    selectedPackages: Set<String>,
+    packageUids: Map<String, Int>,
+    ownUid: Int,
+    emptySelectionMessage: () -> String,
+): List<Int> {
+    val selected = selectedPackages.mapNotNullTo(mutableSetOf(), packageUids::get)
+    val included = when (mode) {
+        AccessControlMode.AcceptAll -> packageUids.values
+        AccessControlMode.AcceptSelected -> selected
+        AccessControlMode.RejectAll -> emptyList()
+        AccessControlMode.RejectSelected -> packageUids.values - selected
+    }.filter { it >= 10_000 && it != ownUid }.toSortedSet()
+    // An empty include list means unrestricted routing to sing-tun.
+    check(included.isNotEmpty(), emptySelectionMessage)
+    return included.toList()
 }

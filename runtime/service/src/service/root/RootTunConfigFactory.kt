@@ -162,21 +162,18 @@ class RootTunConfigFactory(
 
     private fun resolveStaticPlan(): StaticRootTunPlan {
         val fingerprint = buildStaticPlanFingerprint()
-        val cached = cachedStaticPlan
-        if (cached != null && cached.fingerprint == fingerprint) {
-            return cached
-        }
-
+        // Package removal or UID reassignment does not change the saved settings.
         val uidPlan = packageResolver.resolve()
         val dnsMode = store.rootTunDnsMode
-        val plan = StaticRootTunPlan(
+        val autoRoute = store.rootTunAutoRoute
+        return StaticRootTunPlan(
             fingerprint = fingerprint,
             ifName = firstNonBlank(store.rootTunIfName) ?: RootTunConstants.IF_NAME,
             mtu = store.rootTunMtu.coerceAtLeast(1),
             dnsHijack = resolveDnsHijack(),
-            autoRoute = store.rootTunAutoRoute,
+            autoRoute = autoRoute,
             strictRoute = store.rootTunStrictRoute,
-            autoRedirect = store.rootTunAutoRedirect,
+            autoRedirect = autoRoute && store.rootTunAutoRedirect,
             includeUid = uidPlan.includeUid,
             excludeUid = uidPlan.excludeUid,
             includeAndroidUser = store.rootTunIncludeAndroidUser
@@ -192,8 +189,6 @@ class RootTunConfigFactory(
             allowIpv6 = store.allowIpv6,
             missingPackages = uidPlan.missingPackages,
         )
-        cachedStaticPlan = plan
-        return plan
     }
 
     private fun buildStaticPlanFingerprint(): String {
@@ -288,8 +283,4 @@ class RootTunConfigFactory(
         return firstNonBlank(value, fallback)
     }
 
-    companion object {
-        @Volatile
-        private var cachedStaticPlan: StaticRootTunPlan? = null
-    }
 }

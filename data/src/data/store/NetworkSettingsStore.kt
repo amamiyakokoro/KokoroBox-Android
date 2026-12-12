@@ -58,10 +58,29 @@ class NetworkSettingsStore(externalMmkv: MMKV) : MMKVPreference(externalMmkv = e
 
     init {
         selectDnsPreset(DnsPresetMode.fromFlags(antiPollutionDns.value, overseasDns.value))
+        setRootTunRouting(rootTunAutoRoute.value, rootTunAutoRedirect.value)
     }
+
+    fun setRootTunRouting(autoRoute: Boolean, autoRedirect: Boolean): Boolean =
+        setRootTunRoutingPreferences(rootTunAutoRoute, rootTunAutoRedirect, autoRoute, autoRedirect)
 
     fun selectDnsPreset(mode: DnsPresetMode): Boolean =
         setDnsPresetPreferences(antiPollutionDns, overseasDns, mode)
+}
+
+internal fun setRootTunRoutingPreferences(
+    route: Preference<Boolean>,
+    redirect: Preference<Boolean>,
+    autoRoute: Boolean,
+    autoRedirect: Boolean,
+): Boolean {
+    val enableRedirect = autoRoute && autoRedirect
+    if (route.value == autoRoute && redirect.value == enableRedirect) return false
+    // Mihomo requires routes whenever redirect is enabled, including between writes.
+    if (!enableRedirect && redirect.value) redirect.set(false)
+    if (route.value != autoRoute) route.set(autoRoute)
+    if (enableRedirect && !redirect.value) redirect.set(true)
+    return true
 }
 
 internal fun setDnsPresetPreferences(

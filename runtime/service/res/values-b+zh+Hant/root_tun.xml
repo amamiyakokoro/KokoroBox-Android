@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="root_tun_empty_app_list">沒有可供 Root TUN 代理的應用程式，請在存取控制中至少允許一個已安裝的應用程式。</string>
+    <string name="root_tun_reload_rejected">仍在使用原設定，重新載入失敗（%1$s）</string>
+</resources>

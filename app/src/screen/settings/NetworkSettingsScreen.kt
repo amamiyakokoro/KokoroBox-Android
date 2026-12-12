@@ -482,6 +482,7 @@ private fun RootTunRoutingOptions(
     PreferenceSwitchItem(
         title = stringResource(LocaleR.string.network_settings_root_tun_auto_redirect_title),
         summary = stringResource(LocaleR.string.network_settings_root_tun_auto_redirect_summary),
+        enabled = rootTunAutoRoute,
         checked = rootTunAutoRedirect,
         onCheckedChange = onRootTunAutoRedirectChange,
     )

@@ -273,7 +273,7 @@ class NetworkSettingsViewModel(
     }
 
     fun onRootTunAutoRouteChange(enabled: Boolean) {
-        controller.setAndRestartIfNeeded(rootTunAutoRoute, enabled)
+        controller.setRootTunRouting(autoRoute = enabled)
     }
 
     fun onRootTunStrictRouteChange(enabled: Boolean) {
@@ -281,7 +281,7 @@ class NetworkSettingsViewModel(
     }
 
     fun onRootTunAutoRedirectChange(enabled: Boolean) {
-        controller.setAndRestartIfNeeded(rootTunAutoRedirect, enabled)
+        controller.setRootTunRouting(autoRedirect = enabled)
     }
 
     fun onRootTunDnsModeChange(mode: RootTunDnsMode) {

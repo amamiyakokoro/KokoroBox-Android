@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="root_tun_empty_app_list">No apps are eligible for Root TUN. Allow at least one installed app in Access Control.</string>
+    <string name="root_tun_reload_rejected">Previous configuration still running. Reload failed (%1$s)</string>
+</resources>

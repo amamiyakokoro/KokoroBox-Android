@@ -46,6 +46,13 @@ class NetworkSettingsController(
         store.proxyMode.set(mode)
     }
 
+    fun setRootTunRouting(
+        autoRoute: Boolean = store.rootTunAutoRoute.value,
+        autoRedirect: Boolean = store.rootTunAutoRedirect.value,
+    ) {
+        if (store.setRootTunRouting(autoRoute, autoRedirect)) scheduleRestart()
+    }
+
     fun setAntiPollutionDns(enabled: Boolean) {
         val mode = if (enabled) DnsPresetMode.AntiPollution else
             DnsPresetMode.fromFlags(false, store.overseasDns.value)
