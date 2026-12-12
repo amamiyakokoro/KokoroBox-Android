@@ -32,12 +32,21 @@ android {
     }
 }
 
+extensions.configure<com.android.build.api.dsl.LibraryExtension>("android") {
+    sourceSets.getByName("test").kotlin.directories.apply {
+        clear()
+        add("test")
+    }
+}
+
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(project(":core"))
     implementation(project(":platform"))
     implementation(project(":locale"))
     implementation(project(":ui"))
     implementation(project(":data"))
+    implementation(project(":runtime:api"))
     implementation(project(":runtime:client"))
 
     val composeBom = platform("androidx.compose:compose-bom:${libs.versions.composeBom.get()}")

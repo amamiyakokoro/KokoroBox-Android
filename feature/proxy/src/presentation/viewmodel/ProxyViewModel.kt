@@ -38,12 +38,7 @@ import com.amamiyakokoro.box.runtime.client.ProxyFacade
 import com.amamiyakokoro.box.runtime.client.ProxyGroupSyncPriority
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 
 class ProxyViewModel(
@@ -68,20 +63,11 @@ class ProxyViewModel(
     val singleNodeTest: StateFlow<Boolean> = appSettings.singleNodeTest.state
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
-    private val healthCheckConcurrency: StateFlow<Int> = appSettings.healthCheckConcurrency.state
-        .map(::normalizeHealthCheckConcurrency)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DEFAULT_HEALTH_CHECK_CONCURRENCY)
+    private val healthCheckConcurrency = appSettings.healthCheckConcurrency.state
+    private val selections = PendingProxySelections()
 
-    private val lockedGroupTestDelays = MutableStateFlow<Map<String, Map<String, Int>>>(emptyMap())
-
-    val proxyGroups: StateFlow<List<ProxyGroupInfo>> = combine(
-        proxyFacade.proxyGroups,
-        lockedGroupTestDelays,
-    ) { groups, lockedDelays ->
-        groups.filterNot(ProxyGroupInfo::hidden).map { group ->
-            group.withLockedDelays(lockedDelays[group.name].orEmpty())
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val proxyGroups: StateFlow<List<ProxyGroupInfo>> = selections.visibleGroups(proxyFacade.proxyGroups)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val activeSyncSources = mutableSetOf<String>()
     private var groupTestJob: Job? = null
@@ -174,42 +160,30 @@ class ProxyViewModel(
         testMode: TunnelState.Mode,
     ) {
         val groupName = group.name
-        val targets = group.proxies
-            .filterNot { proxy -> proxy.type.group }
-            .distinctBy(Proxy::name)
+        val profile = proxyFacade.currentProfile.value
+        fun isCurrent() = tunnelMode.value == testMode && proxyFacade.currentProfile.value == profile &&
+            proxyGroups.value.any { it.name == groupName }
+
+        val targets = group.proxies.filterNot { it.type.group }.map(Proxy::name).distinct()
         if (targets.isEmpty()) {
             proxyFacade.healthCheck(groupName)
-            if (tunnelMode.value == testMode && proxyGroups.value.any { it.name == groupName }) {
-                proxyFacade.refreshProxyGroup(groupName)
-            }
-            return
-        }
-
-        lockedGroupTestDelays.update { it + (groupName to emptyMap()) }
-        val semaphore = Semaphore(healthCheckConcurrency.value)
-        coroutineScope {
-            targets.map { proxy ->
-                async {
-                    semaphore.withPermit {
-                        val proxyName = proxy.name
-                        _testingProxyNames.update { it + proxyName }
-                        try {
-                            val delay = runCatching {
-                                proxyFacade.healthCheckProxy(groupName, proxyName)
-                            }.getOrDefault(-1)
-                            if (tunnelMode.value == testMode && proxyGroups.value.any { it.name == groupName }) {
-                                lockedGroupTestDelays.update { all ->
-                                    val groupDelays = all[groupName].orEmpty() + (proxyName to delay)
-                                    all + (groupName to groupDelays)
-                                }
-                            }
-                        } finally {
-                            _testingProxyNames.update { it - proxyName }
-                        }
-                    }
+        } else {
+            runProxyChecks(targets, healthCheckConcurrency) { proxyName ->
+                if (!isCurrent()) return@runProxyChecks
+                _testingProxyNames.update { it + proxyName }
+                try {
+                    proxyFacade.healthCheckProxy(groupName, proxyName)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    // One unavailable node must not cancel the rest of the batch.
+                } finally {
+                    _testingProxyNames.update { it - proxyName }
                 }
-        }.awaitAll()
+            }
         }
+        // Use the core's current snapshot for both latency and sorting, including after a reload.
+        if (isCurrent()) proxyFacade.refreshProxyGroup(groupName)
     }
 
     fun setSortMode(mode: ProxySortMode) {
@@ -253,22 +227,18 @@ class ProxyViewModel(
         TunnelState.Mode.Script -> UiText.Dynamic("Script")
     }
 
-    fun selectProxy(
-        groupName: String,
-        proxyName: String,
-        onSuccess: (() -> Unit)? = null,
-    ) {
+    fun selectProxy(groupName: String, proxyName: String) {
+        val request = selections.begin(groupName, proxyName)
         viewModelScope.launch {
-            runCatching {
-                val success = proxyFacade.selectProxy(groupName, proxyName)
-                if (success) {
-                    showMessage(UiText.Resource(LocaleR.string.proxy_selection_switched, listOf(proxyName)))
-                    onSuccess?.invoke()
-                } else {
-                    showError(UiText.Resource(LocaleR.string.proxy_selection_failed))
-                }
-            }.onFailure { error ->
-                showError(UiText.Resource(LocaleR.string.proxy_selection_error, listOf(error.message.orEmpty())))
+            val result = runCatching { proxyFacade.selectProxy(groupName, proxyName) }
+            if (!selections.finish(request)) return@launch
+
+            val error = result.exceptionOrNull()
+            when {
+                error is CancellationException -> throw error
+                error != null -> showError(UiText.Resource(LocaleR.string.proxy_selection_error, listOf(error.message.orEmpty())))
+                result.getOrNull() == true -> showMessage(UiText.Resource(LocaleR.string.proxy_selection_switched, listOf(proxyName)))
+                else -> showError(UiText.Resource(LocaleR.string.proxy_selection_failed))
             }
         }
     }
@@ -277,22 +247,22 @@ class ProxyViewModel(
         if (proxyName in _testingProxyNames.value) return
         viewModelScope.launch {
             val testMode = tunnelMode.value
+            val profile = proxyFacade.currentProfile.value
             _testingProxyNames.update { it + proxyName }
-            runCatching {
-                val delay = proxyFacade.healthCheckProxy(groupName, proxyName)
-                lockedGroupTestDelays.update { all ->
-                    val groupDelays = all[groupName]
-                    if (groupDelays == null) {
-                        all
-                    } else {
-                        all + (groupName to (groupDelays + (proxyName to delay)))
-                    }
-                }
-                if (tunnelMode.value == testMode && proxyGroups.value.any { it.name == groupName }) {
+            try {
+                proxyFacade.healthCheckProxy(groupName, proxyName)
+                if (tunnelMode.value == testMode && proxyFacade.currentProfile.value == profile &&
+                    proxyGroups.value.any { it.name == groupName }
+                ) {
                     proxyFacade.refreshProxyGroup(groupName)
                 }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                showError(UiText.Resource(LocaleR.string.proxy_testing_failed, listOf(error.message.orEmpty())))
+            } finally {
+                _testingProxyNames.update { it - proxyName }
             }
-            _testingProxyNames.update { it - proxyName }
         }
     }
 
@@ -308,23 +278,6 @@ class ProxyViewModel(
 
     fun clearError() {
         updateState { it.copy(error = null, errorText = null) }
-    }
-
-    private fun ProxyGroupInfo.withLockedDelays(lockedDelays: Map<String, Int>): ProxyGroupInfo {
-        if (lockedDelays.isEmpty()) return this
-        val updatedProxies = proxies.map { proxy ->
-            lockedDelays[proxy.name]?.let { delay -> proxy.copy(delay = delay) } ?: proxy
-        }
-        return copy(proxies = updatedProxies)
-    }
-
-    private fun normalizeHealthCheckConcurrency(value: Int): Int {
-        return if (value in SUPPORTED_HEALTH_CHECK_CONCURRENCY) value else DEFAULT_HEALTH_CHECK_CONCURRENCY
-    }
-
-    private companion object {
-        private const val DEFAULT_HEALTH_CHECK_CONCURRENCY = 8
-        private val SUPPORTED_HEALTH_CHECK_CONCURRENCY = setOf(8, 16, 24, 32)
     }
 
     data class ProxyUiState(

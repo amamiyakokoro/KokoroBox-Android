@@ -63,6 +63,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -76,7 +77,9 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.amamiyakokoro.box.common.util.toast
 import com.amamiyakokoro.box.core.locale.R as LocaleR
+import com.amamiyakokoro.box.core.locale.resolve
 import com.amamiyakokoro.box.core.model.Proxy
 import com.amamiyakokoro.box.core.model.TunnelState
 import com.amamiyakokoro.box.data.model.ProxySortMode
@@ -107,6 +110,18 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 
 @Composable
+internal fun ProxyErrorEffect(viewModel: ProxyViewModel) {
+    val context = LocalContext.current
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(state.errorText) {
+        state.errorText?.let { error ->
+            context.toast(error.resolve(context.resources))
+            viewModel.clearError()
+        }
+    }
+}
+
+@Composable
 fun ProxyPager(
     mainInnerPadding: PaddingValues,
     onNavigateToProviders: (() -> Unit)?,
@@ -116,6 +131,7 @@ fun ProxyPager(
     dataLifecycleOwner: LifecycleOwner = LocalLifecycleOwner.current,
 ) {
     val proxyViewModel = koinViewModel<ProxyViewModel>()
+    ProxyErrorEffect(proxyViewModel)
     val proxyGroups by proxyViewModel.sortedProxyGroups.collectAsStateWithLifecycle(lifecycleOwner = dataLifecycleOwner)
     val testingGroupNames by proxyViewModel.testingGroupNames.collectAsStateWithLifecycle()
     val testingProxyNames by proxyViewModel.testingProxyNames.collectAsStateWithLifecycle()
@@ -243,9 +259,7 @@ fun ProxyPager(
                 innerPadding = innerPadding,
                 mainInnerPadding = mainInnerPadding,
                 onGroupSelected = { selectedGroupName = it },
-                onSelectProxy = { groupName, proxyName, onSuccess ->
-                    proxyViewModel.selectProxy(groupName, proxyName, onSuccess = onSuccess)
-                },
+                onSelectProxy = proxyViewModel::selectProxy,
                 onProxyStartRequested = onProxyStartRequested,
                 isProxyRunning = isProxyRunning,
                 onTestDelay = { groupName ->
@@ -331,7 +345,7 @@ private fun ProxySurfboardContent(
     innerPadding: PaddingValues,
     mainInnerPadding: PaddingValues,
     onGroupSelected: (String) -> Unit,
-    onSelectProxy: (String, String, (() -> Unit)?) -> Unit,
+    onSelectProxy: (String, String) -> Unit,
     onProxyStartRequested: (() -> Unit)?,
     isProxyRunning: Boolean,
     onTestDelay: (String) -> Unit,
@@ -419,7 +433,7 @@ private fun ProxyGroupModeContent(
     columnCount: Int,
     mainInnerPadding: PaddingValues,
     onGroupSelected: (String) -> Unit,
-    onSelectProxy: (String, String, (() -> Unit)?) -> Unit,
+    onSelectProxy: (String, String) -> Unit,
     onTestDelay: (String) -> Unit,
     onTestProxyDelay: (String, String) -> Unit,
     singleNodeTestEnabled: Boolean,
@@ -449,7 +463,6 @@ private fun ProxyGroupModeContent(
         }
     }
 
-    val optimisticSelectedProxyNames = remember { mutableStateMapOf<String, String>() }
     var expandedGroupNames by rememberSaveable(tunnelMode) { mutableStateOf(emptyList<String>()) }
     var nodesRevealRequest by remember { mutableStateOf<ProxyNodesRevealRequest?>(null) }
     val currentRevealRequest by rememberUpdatedState(nodesRevealRequest)
@@ -538,15 +551,6 @@ private fun ProxyGroupModeContent(
         }
     }
 
-    LaunchedEffect(proxyGroups) {
-        optimisticSelectedProxyNames.keys.toList().forEach { name ->
-            val group = proxyGroups.firstOrNull { it.name == name }
-            if (group == null || group.now == optimisticSelectedProxyNames[name]) {
-                optimisticSelectedProxyNames.remove(name)
-            }
-        }
-    }
-
     LazyVerticalGrid(
         columns = GridCells.Fixed(columnCount),
         state = gridState,
@@ -581,7 +585,7 @@ private fun ProxyGroupModeContent(
                 ProxyGroupInfoCard(
                     group = group,
                     modifier = Modifier.padding(bottom = 12.dp),
-                    currentProxyName = optimisticSelectedProxyNames[group.name] ?: group.now,
+                    currentProxyName = group.now,
                     isSelected = group.name == selectedName,
                     isExpanded = group.name in expandedGroupNames,
                     onClick = {
@@ -631,15 +635,10 @@ private fun ProxyGroupModeContent(
                                         NodeCard(
                                             proxy = proxy,
                                             modifier = Modifier.weight(1f),
-                                            isSelected = proxy.name == (optimisticSelectedProxyNames[group.name] ?: group.now),
+                                            isSelected = proxy.name == group.now,
                                             onClick = if (isPageActive && nodeTransition.targetState) { proxyName ->
                                                 if (group.type == Proxy.Type.Selector) {
-                                                    optimisticSelectedProxyNames[group.name] = proxyName
-                                                    onSelectProxy(group.name, proxyName, {
-                                                        if (optimisticSelectedProxyNames[group.name] == proxyName) {
-                                                            optimisticSelectedProxyNames.remove(group.name)
-                                                        }
-                                                    })
+                                                    onSelectProxy(group.name, proxyName)
                                                 } else {
                                                     onTestDelay(group.name)
                                                 }
@@ -830,10 +829,9 @@ private fun ProxyUiPreview(themeMode: ThemeMode? = null) {
                 if (testing) setOf(selectedGroup.name) else emptySet(), emptySet(), gridState,
                 listOf(TunnelState.Mode.Rule, TunnelState.Mode.Global, TunnelState.Mode.Direct),
                 mode, { mode = it }, padding, PaddingValues(0.dp), { selectedName = it },
-                { groupName, nodeName, success ->
+                { groupName, nodeName ->
                     groups = groups.map { if (it.name == groupName) it.copy(now = nodeName) else it }
                     if (groupName == globalGroup.name) globalGroup = globalGroup.copy(now = nodeName)
-                    success?.invoke()
                 }, null, true, { testing = !testing }, { _, _ -> }, true)
         }
     }

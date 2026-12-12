@@ -48,6 +48,7 @@ import com.amamiyakokoro.box.presentation.icon.AppMd3Icons
 import com.amamiyakokoro.box.presentation.screen.node.NodeGroupSheetContent
 import com.amamiyakokoro.box.presentation.screen.node.NodeSheetContent
 import com.amamiyakokoro.box.presentation.screen.node.NodeSortPopup
+import com.amamiyakokoro.box.presentation.screen.ProxyErrorEffect
 import com.amamiyakokoro.box.presentation.screen.rememberProxyGroupSelectionState
 import com.amamiyakokoro.box.presentation.theme.AppMotion
 import com.amamiyakokoro.box.presentation.theme.UiDp
@@ -72,6 +73,7 @@ fun ProxySheetContent(
     onDismiss: () -> Unit,
     proxyViewModel: ProxyViewModel = koinViewModel(),
 ) {
+    ProxyErrorEffect(proxyViewModel)
     val proxyGroups by proxyViewModel.sortedProxyGroups.collectAsStateWithLifecycle()
     val sortMode by proxyViewModel.sortMode.collectAsStateWithLifecycle()
 
