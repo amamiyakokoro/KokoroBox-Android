@@ -93,6 +93,7 @@ fun OverrideListScreen(
     val importSuccessDefaultTemplate = stringResource(LocaleR.string.override_import_success_default)
     val importFailedTemplate = stringResource(LocaleR.string.override_import_failed)
     val importFileErrorTemplate = stringResource(LocaleR.string.override_import_file_error)
+    val importResult by viewModel.importResult.collectAsStateWithLifecycle()
     val exportFailedTemplate = stringResource(LocaleR.string.override_export_failed)
     val exportSuccessTemplate = stringResource(LocaleR.string.override_export_success)
     val copyLabel = stringResource(LocaleR.string.override_card_copy)
@@ -145,26 +146,48 @@ fun OverrideListScreen(
                 ?.use { reader -> reader.readText() }
                 ?: error(importReadError)
         }.onSuccess { jsonText ->
-            val importResult = viewModel.importConfigsFromJson(
+            viewModel.importConfigsFromJson(
                 jsonString = jsonText,
                 sourceName = displayName,
                 importEmptyMessage = importEmptyMessage,
                 importDefaultName = importDefaultName,
             )
-            if (importResult.isSuccess) {
-                val importedCount = importResult.getOrNull() ?: 0
-                val importMessage = if (displayName.isNotBlank()) {
-                    importSuccessTemplate.format(displayName, importedCount)
-                } else {
-                    importSuccessDefaultTemplate.format(importedCount)
-                }
-                context.toast(importMessage)
-                showCreateDialog.value = false
-            } else {
-                context.toast(importFailedTemplate.format(importResult.exceptionOrNull()?.message))
-            }
         }.onFailure { throwable ->
             context.toast(importFileErrorTemplate.format(throwable.message))
+        }
+    }
+
+    importResult?.let { result ->
+        if (result.error != null && result.total > 0) {
+            AppDialog(
+                show = true,
+                title = stringResource(LocaleR.string.override_save_failed),
+                summary = stringResource(LocaleR.string.override_import_interrupted)
+                    .format(result.saved, result.total),
+                onDismissRequest = viewModel::dismissImportResult,
+            ) {
+                DialogButtonRow(
+                    onCancel = viewModel::dismissImportResult,
+                    onConfirm = viewModel::retryImport,
+                    cancelText = stringResource(LocaleR.string.override_dialog_button_cancel),
+                    confirmText = stringResource(LocaleR.string.override_import_retry),
+                )
+            }
+        } else {
+            LaunchedEffect(result) {
+                if (result.error != null) {
+                    context.toast(importFailedTemplate.format(result.error.message))
+                } else {
+                    val message = if (result.sourceName.isNullOrBlank()) {
+                        importSuccessDefaultTemplate.format(result.saved)
+                    } else {
+                        importSuccessTemplate.format(result.sourceName, result.saved)
+                    }
+                    context.toast(message)
+                    showCreateDialog.value = false
+                }
+                viewModel.dismissImportResult()
+            }
         }
     }
 

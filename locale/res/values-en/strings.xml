@@ -937,7 +937,9 @@
     <string name="override_import_failed" formatted="false">Import failed: %s</string>
     <string name="override_import_file_error" formatted="false">Failed to read file: %s</string>
     <string name="override_import_read_error" formatted="false">Cannot read import file</string>
-    <string name="override_import_success" formatted="false">Imported %d configs from %s</string>
+    <string name="override_import_interrupted" formatted="false">Saved %d of %d configs. Retry to continue from the failed config.</string>
+    <string name="override_import_retry" formatted="false">Retry</string>
+    <string name="override_import_success" formatted="false">Imported %2$d configs from %1$s</string>
     <string name="override_import_success_default" formatted="false">Imported %d configs</string>
     <string name="override_label_cache_algorithm" formatted="false">Cache Algorithm</string>
     <string name="override_label_enable" formatted="false">Enable</string>

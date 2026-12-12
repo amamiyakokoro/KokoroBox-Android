@@ -27,12 +27,16 @@ import androidx.lifecycle.viewModelScope
 import com.amamiyakokoro.box.core.model.ConfigurationOverride
 import com.amamiyakokoro.box.data.controller.ActiveProfileOverrideReloader
 import com.amamiyakokoro.box.data.store.OverrideConfigStore
+import com.amamiyakokoro.box.data.store.OverrideImportBatch
 import com.amamiyakokoro.box.data.controller.OverrideResolver
 import com.amamiyakokoro.box.data.store.ProfileBindingProvider
 import com.amamiyakokoro.box.data.model.OverrideConfig
 import com.amamiyakokoro.box.data.model.OverrideMetadata
 import com.amamiyakokoro.box.presentation.util.OverrideSaveEvent
 import com.amamiyakokoro.box.presentation.util.OverrideSaveState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -321,32 +325,71 @@ class OverrideConfigViewModel(
         editCoordinator.clearEditSession()
     }
 
+    internal data class ImportResult(
+        val sourceName: String?,
+        val saved: Int,
+        val total: Int,
+        val error: Exception? = null,
+    )
+
+    private var importBatch: OverrideImportBatch? = null
+    private var importJob: kotlinx.coroutines.Job? = null
+    private val _importResult = MutableStateFlow<ImportResult?>(null)
+    internal val importResult = _importResult.asStateFlow()
+
     fun importConfigsFromJson(
         jsonString: String,
         sourceName: String? = null,
         importEmptyMessage: String,
         importDefaultName: String,
-    ): Result<Int> {
-        return try {
-            val importedConfigs = parseImportedOverrideConfigs(
-                json = json,
-                jsonString = jsonString,
-                sourceName = sourceName,
-                importEmptyMessage = importEmptyMessage,
-                importDefaultName = importDefaultName,
-            )
-            viewModelScope.launch {
-                _pendingRevealConfigId.value = importedConfigs.lastOrNull()?.id
-                for (importedConfig in importedConfigs) {
-                    configRepo.save(importedConfig)
+    ) {
+        if (importJob?.isActive == true || importBatch != null) return
+        importJob = viewModelScope.launch {
+            try {
+                val batch = withContext(Dispatchers.Default) {
+                    val entries = parseImportedOverrideConfigs(
+                        json, jsonString, sourceName, importEmptyMessage, importDefaultName,
+                    )
+                    require(entries.isNotEmpty()) { importEmptyMessage }
+                    OverrideImportBatch(entries)
                 }
-                loadConfigs()
+                importBatch = batch
+                saveImport(batch, sourceName)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _importResult.value = ImportResult(sourceName, 0, 0, e)
             }
-            Result.success(importedConfigs.size)
-        } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Failed to import config")
-            Result.failure(e)
         }
+    }
+
+    fun retryImport() {
+        val batch = importBatch ?: return
+        if (importJob?.isActive == true) return
+        val sourceName = _importResult.value?.sourceName
+        _importResult.value = null
+        importJob = viewModelScope.launch { saveImport(batch, sourceName) }
+    }
+
+    fun dismissImportResult() {
+        importBatch = null
+        _importResult.value = null
+    }
+
+    private suspend fun saveImport(batch: OverrideImportBatch, sourceName: String?) {
+        val error = try {
+            batch.saveRemaining(configRepo::save)
+            importBatch = null
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.tag(TAG).e(e, "Override import interrupted after %d writes", batch.saved)
+            e
+        }
+        _pendingRevealConfigId.value = batch.lastSavedId
+        loadConfigs()
+        _importResult.value = ImportResult(sourceName, batch.saved, batch.total, error)
     }
 
     fun exportConfig(id: String): String? {

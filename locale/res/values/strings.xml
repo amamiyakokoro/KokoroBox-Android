@@ -937,6 +937,8 @@
     <string name="override_import_failed" formatted="false">导入失败: %s</string>
     <string name="override_import_file_error" formatted="false">读取文件失败: %s</string>
     <string name="override_import_read_error" formatted="false">无法读取导入文件</string>
+    <string name="override_import_interrupted" formatted="false">已保存 %d / %d 个配置。重试将从失败的配置继续。</string>
+    <string name="override_import_retry" formatted="false">重试</string>
     <string name="override_import_success" formatted="false">已从 %s 导入 %d 个配置</string>
     <string name="override_import_success_default" formatted="false">已导入 %d 个配置</string>
     <string name="override_label_cache_algorithm" formatted="false">缓存算法</string>
