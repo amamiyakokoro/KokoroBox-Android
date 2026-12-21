@@ -377,7 +377,7 @@ dependencies {
     }
 
     implementation("com.jakewharton.timber:timber:${libs.versions.timber.get()}")
-    implementation("org.tukaani:xz:1.12")
+    implementation("org.tukaani:xz:1.13")
 
     implementation("com.google.mlkit:barcode-scanning:${libs.versions.mlkitBarcodeScanning.get()}")
 

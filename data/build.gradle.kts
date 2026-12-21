@@ -42,7 +42,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:${libs.versions.serializationJson.get()}")
     implementation("com.squareup.okhttp3:okhttp:${libs.versions.okhttp.get()}")
     implementation("com.jakewharton.timber:timber:${libs.versions.timber.get()}")
-    implementation("org.tukaani:xz:1.12")
+    implementation("org.tukaani:xz:1.13")
     implementation("io.insert-koin:koin-core:${libs.versions.koin.get()}")
 
     implementation("com.tencent:mmkv:${libs.versions.mmkv.get()}")

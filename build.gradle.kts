@@ -28,7 +28,7 @@ plugins {
     kotlin("plugin.serialization") version "2.5.0" apply false
     kotlin("plugin.compose") version "2.5.0" apply false
     id("org.jetbrains.compose") version "1.13.0" apply false
-    id("com.google.devtools.ksp") version "2.3.15" apply false
+    id("com.google.devtools.ksp") version "2.3.16" apply false
     id("com.mikepenz.aboutlibraries.plugin.android") version "15.3.0" apply false
 }
 
