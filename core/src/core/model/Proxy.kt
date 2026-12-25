@@ -70,7 +70,9 @@ data class Proxy(
         LoadBalance(true),
         Smart(true),
 
-        Unknown(false);
+        Unknown(false),
+        // Keep existing ordinals stable for parcelled proxy lists.
+        Naive(false);
     }
 
     override fun writeToParcel(parcel: Parcel, flags: Int) {

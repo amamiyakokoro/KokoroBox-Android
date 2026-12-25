@@ -123,6 +123,7 @@ internal fun Proxy.Type.displayName(): String = when (this) {
     Proxy.Type.Sudoku -> "Sudoku"
     Proxy.Type.Masque -> "Masque"
     Proxy.Type.TrustTunnel -> "TrustTunnel"
+    Proxy.Type.Naive -> "Naive"
 }
 
 internal fun Proxy.Type.iconLabel(): String = when (this) {
@@ -157,6 +158,7 @@ internal fun Proxy.Type.iconLabel(): String = when (this) {
     Proxy.Type.Sudoku -> "SU"
     Proxy.Type.Masque -> "MQ"
     Proxy.Type.TrustTunnel -> "TT"
+    Proxy.Type.Naive -> "NA"
 }
 
 internal data class ProxySelectionPalette(
